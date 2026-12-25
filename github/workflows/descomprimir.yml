@@ -1,0 +1,27 @@
+name: Descomprimir ZIP
+
+on:
+  workflow_dispatch:
+
+jobs:
+  extract:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Descargar repositorio
+        uses: actions/checkout@v4
+
+      - name: Descomprimir proyecto
+        run: |
+          unzip -o finomessage-2.0.zip
+          rm -f finomessage-2.0.zip finomessage.zip
+
+      - name: Guardar archivos extraídos
+        run: |
+          git config user.name "GitHub Action"
+          git config user.email "action@github.com"
+          git add -A
+          git commit -m "Extraer archivos del ZIP"
+          git push
+
