@@ -252,6 +252,9 @@ body[data-theme="light"] .ambient-orb.orb-c {
   height: 100%;
   max-width: 540px;
   margin: 0 auto;
+  padding: 0;
+  border: none;
+  box-shadow: none;
   display: flex;
   flex-direction: column;
 }
@@ -340,8 +343,11 @@ body.perf-noanim .glass-sheet-card {
 /* ---------------- ENTRY SCREEN & WHATSAPP-STYLE HUB ---------------- */
 .entry-screen {
   justify-content: flex-start;
-  gap: 12px;
-  padding: calc(14px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
+  gap: 0;
+  margin: 0;
+  padding: 0;
+  border: none;
+  box-shadow: none;
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
@@ -4925,8 +4931,11 @@ body[data-theme="light"] .intro-monogram {
 
 /* Clean Minimalist FinoMessage Entry Layout (no heavy top box) */
 .entry-screen {
+  margin: 0 !important;
   padding: 0 !important;
   gap: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
   background: transparent;
   overflow: hidden !important;
 }
@@ -4934,17 +4943,22 @@ body[data-theme="light"] .entry-screen {
   background: transparent;
 }
 .wa-topbar {
-  height: calc(58px + env(safe-area-inset-top));
-  padding: env(safe-area-inset-top) 8px 0 18px;
+  height: auto;
+  min-height: 0;
+  margin: 0;
+  padding: env(safe-area-inset-top, 0px) 8px 6px 16px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
   flex-shrink: 0;
-  background: rgba(10, 10, 14, 0.42);
-  backdrop-filter: var(--blur-glass);
-  -webkit-backdrop-filter: var(--blur-glass);
-  border-bottom: 1px solid var(--glass-border-soft);
+  background: #000000;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: none;
+  border-top: none;
+  border-bottom: none;
+  box-shadow: none;
   position: relative;
   z-index: 25;
 }
@@ -5952,11 +5966,17 @@ body.perf-noanim .fino-card-row {
 
 /* Editorial header with subtle prismatic hairline rule */
 .fino-topbar {
+  height: auto !important;
+  min-height: 0 !important;
+  margin: 0 !important;
   background: transparent !important;
+  border: none !important;
+  border-top: none !important;
   border-bottom: none !important;
+  box-shadow: none !important;
   backdrop-filter: none !important;
   -webkit-backdrop-filter: none !important;
-  padding: calc(10px + env(safe-area-inset-top)) 16px 8px !important;
+  padding: env(safe-area-inset-top, 0px) 12px 6px 16px !important;
 }
 .fino-topbar .wa-topbar-left {
   display: flex;
@@ -6879,9 +6899,14 @@ body.perf-noshadow .fino-tick-dot.read {
    Flat, calm, high-contrast monochrome obsidian with hairline
    borders and zero purple/cyan/rose glow clutter.
    ============================================================ */
-body[data-theme="dark"] .fino-canvas {
+body[data-theme="dark"] .fino-canvas,
+body[data-theme="dark"] .entry-screen,
+body[data-theme="dark"] .fino-topbar {
   background: #000000 !important;
   background-image: none !important;
+  border-top: none !important;
+  border-bottom: none !important;
+  box-shadow: none !important;
 }
 .fino-brand-rule {
   width: 24px !important;
@@ -7902,8 +7927,12 @@ body.no-anim .fino-vbadge.is-creator {
 /* Standard narrow phones (<= 440px) */
 @media (max-width: 440px) {
   .fino-topbar {
-    height: calc(54px + env(safe-area-inset-top));
-    padding: calc(8px + env(safe-area-inset-top)) 8px 6px 12px !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: env(safe-area-inset-top, 0px) 8px 4px 12px !important;
+    border: none !important;
+    box-shadow: none !important;
     gap: 6px;
   }
   .wa-topbar-left {
@@ -8161,7 +8190,12 @@ body.no-anim .fino-vbadge.is-creator {
 /* Very narrow phones (<= 360px, e.g. 320px–360px Android devices) */
 @media (max-width: 360px) {
   .fino-topbar {
-    padding: calc(7px + env(safe-area-inset-top)) 6px 5px 10px !important;
+    height: auto !important;
+    min-height: 0 !important;
+    margin: 0 !important;
+    padding: env(safe-area-inset-top, 0px) 6px 4px 10px !important;
+    border: none !important;
+    box-shadow: none !important;
     gap: 4px;
   }
   .fino-brand-wordmark {
