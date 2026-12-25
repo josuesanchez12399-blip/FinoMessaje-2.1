@@ -56,16 +56,19 @@ MANIFEST_FEATURES = [
 
 MAIN_ACTIVITY_TEMPLATE = """package {package_name};
 
-import android.Manifest;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.provider.Settings;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
@@ -73,128 +76,236 @@ import androidx.core.content.ContextCompat;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebChromeClient;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import org.json.JSONObject;
 
 public class MainActivity extends BridgeActivity {{
     private static final int REQ_CODE_ALL = 4201;
     private static final int REQ_CODE_SINGLE = 4202;
     private static final String PREFS_NAME = "fino_native_perms";
-    private boolean startupPromptTriggered = false;
+
+    private static final String PERM_CAMERA = "android.permission.CAMERA";
+    private static final String PERM_RECORD_AUDIO = "android.permission.RECORD_AUDIO";
+    private static final String PERM_FINE_LOCATION = "android.permission.ACCESS_FINE_LOCATION";
+    private static final String PERM_COARSE_LOCATION = "android.permission.ACCESS_COARSE_LOCATION";
+    private static final String PERM_POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
+    private static final String PERM_NEARBY_WIFI = "android.permission.NEARBY_WIFI_DEVICES";
+    private static final String PERM_READ_MEDIA_IMAGES = "android.permission.READ_MEDIA_IMAGES";
+    private static final String PERM_READ_MEDIA_VIDEO = "android.permission.READ_MEDIA_VIDEO";
+    private static final String PERM_READ_MEDIA_AUDIO = "android.permission.READ_MEDIA_AUDIO";
+    private static final String PERM_READ_EXTERNAL = "android.permission.READ_EXTERNAL_STORAGE";
+    private static final String PERM_WRITE_EXTERNAL = "android.permission.WRITE_EXTERNAL_STORAGE";
+    private static final String PERM_BT_SCAN = "android.permission.BLUETOOTH_SCAN";
+    private static final String PERM_BT_CONNECT = "android.permission.BLUETOOTH_CONNECT";
+    private static final String PERM_BT_ADVERTISE = "android.permission.BLUETOOTH_ADVERTISE";
+
+    private boolean bridgeAttached = false;
+    private boolean startupPromptScheduled = false;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {{
         super.onCreate(savedInstanceState);
-        attachBridge();
-        requestMissingPermissionsOnStartup();
+        try {{
+            attachBridgeOnce();
+        }} catch (Throwable ignored) {{
+        }}
     }}
 
     @Override
     public void onResume() {{
         super.onResume();
-        attachBridge();
-        notifyWebPermissionsUpdated();
+        try {{
+            attachBridgeOnce();
+            scheduleStartupPermissionPrompt();
+            notifyWebPermissionsUpdated();
+        }} catch (Throwable ignored) {{
+        }}
     }}
 
-    private void attachBridge() {{
-        if (this.bridge == null) return;
+    private void attachBridgeOnce() {{
+        if (bridgeAttached || this.bridge == null) return;
         WebView webView = this.bridge.getWebView();
         if (webView == null) return;
+        bridgeAttached = true;
 
-        webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
-        webView.addJavascriptInterface(new FinoPermissionsBridge(), "FinoNativePermissions");
-        webView.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {{
-            @Override
-            public void onPermissionRequest(final PermissionRequest request) {{
-                runOnUiThread(() -> {{
-                    try {{
-                        request.grant(request.getResources());
-                    }} catch (Exception ignored) {{
-                    }}
-                }});
+        try {{
+            WebSettings settings = webView.getSettings();
+            if (settings != null) {{
+                settings.setMediaPlaybackRequiresUserGesture(false);
+                settings.setJavaScriptEnabled(true);
+                settings.setDomStorageEnabled(true);
             }}
-        }});
+        }} catch (Throwable ignored) {{
+        }}
+
+        try {{
+            webView.addJavascriptInterface(new FinoPermissionsBridge(), "FinoNativePermissions");
+        }} catch (Throwable ignored) {{
+        }}
+
+        try {{
+            webView.setWebChromeClient(new BridgeWebChromeClient(this.bridge) {{
+                @Override
+                public void onPermissionRequest(final PermissionRequest request) {{
+                    if (request == null) return;
+                    runOnUiThread(() -> {{
+                        try {{
+                            String[] requested = request.getResources();
+                            if (requested == null || requested.length == 0) {{
+                                request.deny();
+                                return;
+                            }}
+                            List<String> allowed = new ArrayList<>();
+                            for (String res : requested) {{
+                                if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)
+                                    || PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) {{
+                                    allowed.add(res);
+                                }}
+                            }}
+                            if (!allowed.isEmpty()) {{
+                                request.grant(allowed.toArray(new String[0]));
+                            }} else {{
+                                request.deny();
+                            }}
+                        }} catch (Throwable ignored) {{
+                        }}
+                    }});
+                }}
+            }});
+        }} catch (Throwable ignored) {{
+        }}
+    }}
+
+    private Set<String> getDeclaredManifestPermissions() {{
+        Set<String> declared = new HashSet<>();
+        try {{
+            PackageManager pm = getPackageManager();
+            PackageInfo info = pm.getPackageInfo(getPackageName(), PackageManager.GET_PERMISSIONS);
+            if (info != null && info.requestedPermissions != null) {{
+                declared.addAll(Arrays.asList(info.requestedPermissions));
+            }}
+        }} catch (Throwable ignored) {{
+        }}
+        return declared;
+    }}
+
+    private String[] filterDeclared(List<String> candidates) {{
+        Set<String> declared = getDeclaredManifestPermissions();
+        if (declared.isEmpty()) {{
+            return candidates.toArray(new String[0]);
+        }}
+        List<String> valid = new ArrayList<>();
+        for (String p : candidates) {{
+            if (declared.contains(p)) {{
+                valid.add(p);
+            }}
+        }}
+        return valid.toArray(new String[0]);
     }}
 
     private String[] getAllRuntimePermissions() {{
         List<String> list = new ArrayList<>();
-        list.add(Manifest.permission.CAMERA);
-        list.add(Manifest.permission.RECORD_AUDIO);
-        list.add(Manifest.permission.ACCESS_FINE_LOCATION);
-        list.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+        list.add(PERM_CAMERA);
+        list.add(PERM_RECORD_AUDIO);
+        list.add(PERM_FINE_LOCATION);
+        list.add(PERM_COARSE_LOCATION);
 
         if (Build.VERSION.SDK_INT >= 33) {{
-            list.add(Manifest.permission.POST_NOTIFICATIONS);
-            list.add(Manifest.permission.NEARBY_WIFI_DEVICES);
-            list.add(Manifest.permission.READ_MEDIA_IMAGES);
-            list.add(Manifest.permission.READ_MEDIA_VIDEO);
-            list.add(Manifest.permission.READ_MEDIA_AUDIO);
+            list.add(PERM_POST_NOTIFICATIONS);
+            list.add(PERM_NEARBY_WIFI);
+            list.add(PERM_READ_MEDIA_IMAGES);
+            list.add(PERM_READ_MEDIA_VIDEO);
+            list.add(PERM_READ_MEDIA_AUDIO);
         }} else {{
-            list.add(Manifest.permission.READ_EXTERNAL_STORAGE);
+            list.add(PERM_READ_EXTERNAL);
             if (Build.VERSION.SDK_INT <= 29) {{
-                list.add(Manifest.permission.WRITE_EXTERNAL_STORAGE);
+                list.add(PERM_WRITE_EXTERNAL);
             }}
         }}
 
         if (Build.VERSION.SDK_INT >= 31) {{
-            list.add(Manifest.permission.BLUETOOTH_SCAN);
-            list.add(Manifest.permission.BLUETOOTH_CONNECT);
-            list.add(Manifest.permission.BLUETOOTH_ADVERTISE);
+            list.add(PERM_BT_SCAN);
+            list.add(PERM_BT_CONNECT);
+            list.add(PERM_BT_ADVERTISE);
         }}
-        return list.toArray(new String[0]);
+        return filterDeclared(list);
     }}
 
     private String[] getPermissionsForKey(String key) {{
         List<String> list = new ArrayList<>();
         if ("notifications".equals(key)) {{
             if (Build.VERSION.SDK_INT >= 33) {{
-                list.add(Manifest.permission.POST_NOTIFICATIONS);
+                list.add(PERM_POST_NOTIFICATIONS);
             }}
         }} else if ("microphone".equals(key)) {{
-            list.add(Manifest.permission.RECORD_AUDIO);
+            list.add(PERM_RECORD_AUDIO);
         }} else if ("camera".equals(key)) {{
-            list.add(Manifest.permission.CAMERA);
+            list.add(PERM_CAMERA);
         }} else if ("nearby".equals(key)) {{
-            list.add(Manifest.permission.ACCESS_FINE_LOCATION);
-            list.add(Manifest.permission.ACCESS_COARSE_LOCATION);
+            list.add(PERM_FINE_LOCATION);
+            list.add(PERM_COARSE_LOCATION);
             if (Build.VERSION.SDK_INT >= 31) {{
-                list.add(Manifest.permission.BLUETOOTH_SCAN);
-                list.add(Manifest.permission.BLUETOOTH_CONNECT);
-                list.add(Manifest.permission.BLUETOOTH_ADVERTISE);
+                list.add(PERM_BT_SCAN);
+                list.add(PERM_BT_CONNECT);
+                list.add(PERM_BT_ADVERTISE);
             }}
             if (Build.VERSION.SDK_INT >= 33) {{
-                list.add(Manifest.permission.NEARBY_WIFI_DEVICES);
+                list.add(PERM_NEARBY_WIFI);
             }}
         }}
-        return list.toArray(new String[0]);
+        return filterDeclared(list);
     }}
 
     private void markAsked(String[] perms) {{
-        SharedPreferences.Editor ed = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit();
-        for (String p : perms) {{
-            ed.putBoolean("asked_" + p, true);
+        try {{
+            SharedPreferences.Editor ed = getSharedPreferences(PREFS_NAME, MODE_PRIVATE).edit();
+            for (String p : perms) {{
+                ed.putBoolean("asked_" + p, true);
+            }}
+            ed.apply();
+        }} catch (Throwable ignored) {{
         }}
-        ed.apply();
     }}
 
     private boolean wasAsked(String perm) {{
-        return getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean("asked_" + perm, false);
+        try {{
+            return getSharedPreferences(PREFS_NAME, MODE_PRIVATE).getBoolean("asked_" + perm, false);
+        }} catch (Throwable ignored) {{
+            return false;
+        }}
     }}
 
-    private void requestMissingPermissionsOnStartup() {{
-        if (startupPromptTriggered) return;
-        startupPromptTriggered = true;
-        List<String> missing = new ArrayList<>();
-        for (String perm : getAllRuntimePermissions()) {{
-            if (ContextCompat.checkSelfPermission(this, perm) != PackageManager.PERMISSION_GRANTED) {{
-                missing.add(perm);
+    private boolean canSafelyRequestPermissions() {{
+        if (isFinishing()) return false;
+        if (Build.VERSION.SDK_INT >= 17 && isDestroyed()) return false;
+        return Build.VERSION.SDK_INT >= 23;
+    }}
+
+    private void scheduleStartupPermissionPrompt() {{
+        if (startupPromptScheduled || !canSafelyRequestPermissions()) return;
+        startupPromptScheduled = true;
+        mainHandler.postDelayed(() -> {{
+            try {{
+                if (!canSafelyRequestPermissions()) return;
+                List<String> missing = new ArrayList<>();
+                for (String perm : getAllRuntimePermissions()) {{
+                    if (ContextCompat.checkSelfPermission(MainActivity.this, perm) != PackageManager.PERMISSION_GRANTED
+                        && !wasAsked(perm)) {{
+                        missing.add(perm);
+                    }}
+                }}
+                if (!missing.isEmpty()) {{
+                    String[] arr = missing.toArray(new String[0]);
+                    markAsked(arr);
+                    ActivityCompat.requestPermissions(MainActivity.this, arr, REQ_CODE_ALL);
+                }}
+            }} catch (Throwable ignored) {{
             }}
-        }}
-        if (!missing.isEmpty()) {{
-            String[] arr = missing.toArray(new String[0]);
-            markAsked(arr);
-            ActivityCompat.requestPermissions(this, arr, REQ_CODE_ALL);
-        }}
+        }}, 850L);
     }}
 
     private String statusForGroup(String[] perms) {{
@@ -202,10 +313,13 @@ public class MainActivity extends BridgeActivity {{
         boolean anyDenied = false;
         boolean anyDefault = false;
         for (String perm : perms) {{
-            int res = ContextCompat.checkSelfPermission(this, perm);
-            if (res == PackageManager.PERMISSION_GRANTED) continue;
-            if (wasAsked(perm)) anyDenied = true;
-            else anyDefault = true;
+            try {{
+                int res = ContextCompat.checkSelfPermission(this, perm);
+                if (res == PackageManager.PERMISSION_GRANTED) continue;
+                if (wasAsked(perm)) anyDenied = true;
+                else anyDefault = true;
+            }} catch (Throwable ignored) {{
+            }}
         }}
         if (anyDefault) return "default";
         if (anyDenied) return "denied";
@@ -220,24 +334,35 @@ public class MainActivity extends BridgeActivity {{
             obj.put("camera", statusForGroup(getPermissionsForKey("camera")));
             obj.put("nearby", statusForGroup(getPermissionsForKey("nearby")));
             return obj.toString();
-        }} catch (Exception e) {{
+        }} catch (Throwable e) {{
             return "{{\\"notifications\\":\\"default\\",\\"microphone\\":\\"default\\",\\"camera\\":\\"default\\",\\"nearby\\":\\"default\\"}}";
         }}
     }}
 
     private void notifyWebPermissionsUpdated() {{
-        if (this.bridge == null) return;
-        WebView webView = this.bridge.getWebView();
-        if (webView == null) return;
-        webView.post(() -> webView.evaluateJavascript(
-            "window.dispatchEvent(new CustomEvent('fino:native-perms-updated'));",
-            null
-        ));
+        try {{
+            if (this.bridge == null) return;
+            WebView webView = this.bridge.getWebView();
+            if (webView == null) return;
+            webView.post(() -> {{
+                try {{
+                    webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('fino:native-perms-updated'));",
+                        null
+                    );
+                }} catch (Throwable ignored) {{
+                }}
+            }});
+        }} catch (Throwable ignored) {{
+        }}
     }}
 
     @Override
     public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {{
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        try {{
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        }} catch (Throwable ignored) {{
+        }}
         notifyWebPermissionsUpdated();
     }}
 
@@ -255,33 +380,56 @@ public class MainActivity extends BridgeActivity {{
         @JavascriptInterface
         public void requestAll() {{
             runOnUiThread(() -> {{
-                String[] all = getAllRuntimePermissions();
-                markAsked(all);
-                ActivityCompat.requestPermissions(MainActivity.this, all, REQ_CODE_ALL);
+                try {{
+                    if (!canSafelyRequestPermissions()) {{
+                        notifyWebPermissionsUpdated();
+                        return;
+                    }}
+                    String[] all = getAllRuntimePermissions();
+                    if (all.length == 0) {{
+                        notifyWebPermissionsUpdated();
+                        return;
+                    }}
+                    markAsked(all);
+                    ActivityCompat.requestPermissions(MainActivity.this, all, REQ_CODE_ALL);
+                }} catch (Throwable ignored) {{
+                    notifyWebPermissionsUpdated();
+                }}
             }});
         }}
 
         @JavascriptInterface
         public void request(final String key) {{
             runOnUiThread(() -> {{
-                String[] target = getPermissionsForKey(key);
-                if (target.length == 0) {{
+                try {{
+                    if (!canSafelyRequestPermissions()) {{
+                        notifyWebPermissionsUpdated();
+                        return;
+                    }}
+                    String[] target = getPermissionsForKey(key);
+                    if (target.length == 0) {{
+                        notifyWebPermissionsUpdated();
+                        return;
+                    }}
+                    markAsked(target);
+                    ActivityCompat.requestPermissions(MainActivity.this, target, REQ_CODE_SINGLE);
+                }} catch (Throwable ignored) {{
                     notifyWebPermissionsUpdated();
-                    return;
                 }}
-                markAsked(target);
-                ActivityCompat.requestPermissions(MainActivity.this, target, REQ_CODE_SINGLE);
             }});
         }}
 
         @JavascriptInterface
         public void openAppSettings() {{
             runOnUiThread(() -> {{
-                Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                Uri uri = Uri.fromParts("package", getPackageName(), null);
-                intent.setData(uri);
-                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(intent);
+                try {{
+                    Intent intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                    Uri uri = Uri.fromParts("package", getPackageName(), null);
+                    intent.setData(uri);
+                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(intent);
+                }} catch (Throwable ignored) {{
+                }}
             }});
         }}
     }}
