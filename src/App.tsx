@@ -11,17 +11,17 @@ import type {
   GameSignalPacket,
   GiftBoxPayload,
   GroupEntry,
-  KartEventPayload,
-  KartPosPayload,
   MiniGameId,
   MiniGameMatch,
   MiniGameRole,
+  PartyGameId,
   PinnedMsgInfo,
   ProfileData,
   ReplyInfo,
   RpsChoice,
   ScheduledMessage,
   SentMailRequest,
+  StickerTextOverlay,
   TransportMode,
   UserStatusItem,
   WorkshopCooldowns,
@@ -85,11 +85,14 @@ import {
   type CloudUserRecord,
   deleteChatRoomInFirestore,
   deleteUserAccountInFirestore,
+  deleteWorkshopItemFromFirestore,
   ensureAnonymousAuth,
+  publishWorkshopItemToFirestore,
   readCachedCloudUsers,
   setUserBannedInFirestore,
   subscribeAuthReady,
   subscribeCloudUsers,
+  subscribeCloudWorkshopItems,
   syncMessageToFirestore,
   syncOwnProfileToFirestore,
   testFirestoreConnection,
@@ -97,6 +100,14 @@ import {
   unlockCreatorInFirestore,
   writeCachedCloudUsers,
 } from './services/firebaseClient';
+import { type VoiceEffectId, VoiceEffectProcessor } from './services/voiceEffects';
+import {
+  type AvailableAppUpdate,
+  checkForAppUpdates,
+  dismissUpdateVersion,
+  shouldRunAutoUpdateCheck,
+  subscribeToServiceWorkerUpdates,
+} from './services/appUpdater';
 import {
   type GreenScreenBgId,
   type VideoFilterId,
@@ -113,6 +124,8 @@ import {
   resolveRpsRound,
 } from './components/MiniGamesModal';
 import {
+  playDiscordJoinSound,
+  playDiscordLeaveSound,
   playGameDrawSound,
   playGameInviteSound,
   playGameLoseSound,
@@ -120,7 +133,9 @@ import {
   playGameWinSound,
   playScheduledSentSound,
   startCallRingtone,
+  startWaitingRingtone,
   stopCallRingtone,
+  stopWaitingRingtone,
 } from './utils/gameAudio';
 import { IntroSplash } from './components/IntroSplash';
 import { CreateProfileOnboarding } from './components/CreateProfileOnboarding';
@@ -129,25 +144,33 @@ import {
   GiftComposerModal,
   ScheduleMessageModal,
 } from './components/GiftAndScheduleModals';
-import { KartRace3D } from './components/KartRace3D';
-import { WorkshopModal } from './components/WorkshopModal';
-import { CustomGamePlayModal } from './components/CustomGamePlayModal';
-import { Duel1v1GameModal } from './components/Duel1v1GameModal';
 import {
+  applyTitleFontToDocument,
   applyWorkshopFontPackToDocument,
   applyWorkshopIconPackToDocument,
   applyWorkshopThemeToDocument,
   BUILTIN_WORKSHOP_FONT_PACKS,
   BUILTIN_WORKSHOP_ICON_PACKS,
   BUILTIN_WORKSHOP_THEMES,
-  FONT_PACK_COOLDOWN_MS,
-  GAME_COOLDOWN_MS,
-  ICON_PACK_COOLDOWN_MS,
   registerCustomFontFace,
-  STICKER_PACK_COOLDOWN_MS,
-  THEME_COOLDOWN_MS,
 } from './utils/workshopDefaults';
+import type { PartyEventPacket } from './components/PartyGamesModal';
 
+const WorkshopModal = lazy(() =>
+  import('./components/WorkshopModal').then((m) => ({ default: m.WorkshopModal }))
+);
+const SocialFeedModal = lazy(() =>
+  import('./components/SocialFeedModal').then((m) => ({ default: m.SocialFeedModal }))
+);
+const CustomGamePlayModal = lazy(() =>
+  import('./components/CustomGamePlayModal').then((m) => ({ default: m.CustomGamePlayModal }))
+);
+const PartyGamesModal = lazy(() =>
+  import('./components/PartyGamesModal').then((m) => ({ default: m.PartyGamesModal }))
+);
+const AppUpdateModal = lazy(() =>
+  import('./components/AppUpdateModal').then((m) => ({ default: m.AppUpdateModal }))
+);
 const CreatorKeyModal = lazy(() => import('./components/CreatorKeyModal'));
 const VerifiedAdminPanelModal = lazy(() => import('./components/VerifiedAdminPanelModal'));
 const ViewOncePhotoModal = lazy(() => import('./components/ViewOncePhotoModal'));
@@ -184,6 +207,10 @@ export function App() {
   const [currentRoom, setCurrentRoom] = useState('');
   const [selectedTransport, setSelectedTransport] = useState<TransportMode>('internet');
   const [inChat, setInChat] = useState(false);
+  const inChatRef = useRef(false);
+  useEffect(() => {
+    inChatRef.current = inChat;
+  }, [inChat]);
 
   // Social & collections
   const [friendsList, setFriendsList] = useState<FriendEntry[]>([]);
@@ -255,13 +282,18 @@ export function App() {
   const [incomingGameInvite, setIncomingGameInvite] = useState<{
     match: MiniGameMatch;
   } | null>(null);
-  const [kartSoloOpen, setKartSoloOpen] = useState(false);
+  const [activePartyGame, setActivePartyGame] = useState<PartyGameId | null>(null);
+  const [partyGameEvent, setPartyGameEvent] = useState<PartyEventPacket | null>(null);
+  const partyEventSeqRef = useRef(0);
+  const [availableUpdate, setAvailableUpdate] = useState<AvailableAppUpdate | null>(null);
+  const [updateChecking, setUpdateChecking] = useState(false);
 
   // Workshop / Mods & connectivity
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true
   );
   const [workshopOpen, setWorkshopOpen] = useState(false);
+  const [feedOpen, setFeedOpen] = useState(false);
   const [workshopItems, setWorkshopItems] = useState<WorkshopItem[]>([]);
   const [workshopDownloadedIds, setWorkshopDownloadedIds] = useState<Set<string>>(() => new Set());
   const [activeWorkshopThemeId, setActiveWorkshopThemeId] = useState<string | null>(null);
@@ -338,6 +370,7 @@ export function App() {
   }>({ open: false, callerName: 'Llamada entrante', modeText: 'Voz en tiempo real' });
   const [callState, setCallState] = useState<{
     open: boolean;
+    minimized: boolean;
     mode: 'audio' | 'video';
     peerName: string;
     peerAvatarData: string;
@@ -345,11 +378,14 @@ export function App() {
     hasRemoteVideo: boolean;
     hasLocalVideo: boolean;
     isMicMuted: boolean;
+    isDeafened: boolean;
     isCamOff: boolean;
+    isScreenSharing: boolean;
     remoteStream: MediaStream | null;
     localStream: MediaStream | null;
   }>({
     open: false,
+    minimized: false,
     mode: 'audio',
     peerName: 'Conectando…',
     peerAvatarData: '',
@@ -357,10 +393,19 @@ export function App() {
     hasRemoteVideo: false,
     hasLocalVideo: false,
     isMicMuted: false,
+    isDeafened: false,
     isCamOff: false,
+    isScreenSharing: false,
     remoteStream: null,
     localStream: null,
   });
+  const [voiceEffect, setVoiceEffect] = useState<VoiceEffectId>('normal');
+  const [voiceMonitor, setVoiceMonitor] = useState(false);
+  const voiceEffectRef = useRef<VoiceEffectId>('normal');
+  const voiceProcessorRef = useRef<VoiceEffectProcessor | null>(null);
+  const screenStreamRef = useRef<MediaStream | null>(null);
+  const rawCamTrackRef = useRef<MediaStreamTrack | null>(null);
+  const rawAudioTrackRef = useRef<MediaStreamTrack | null>(null);
 
   // Mutable refs for transport/RTC callbacks without stale closures
   const transportRef = useRef<FinoTransportManager | null>(null);
@@ -567,6 +612,90 @@ export function App() {
       if (ok) myCloudDocExistsRef.current = true;
     });
   }, [hydrated, firebaseAuthReady, firebaseUid, myProfile.profileCompleted, myProfile.name]);
+
+  // Global Firestore Workshop subscription so everyone sees/downloads themes, fonts, icons & 30-sticker packs
+  useEffect(() => {
+    if (!firebaseAuthReady || !firebaseUid) return;
+    const unsub = subscribeCloudWorkshopItems(
+      (cloudItem) => {
+        setWorkshopItems((prev) => {
+          const existing = prev.find((x) => x.id === cloudItem.id);
+          if (existing && (cloudItem.updatedAt || cloudItem.createdAt) < (existing.updatedAt || existing.createdAt)) {
+            return prev;
+          }
+          const next = [cloudItem, ...prev.filter((x) => x.id !== cloudItem.id)]
+            .sort((a, b) => (b.updatedAt || b.createdAt) - (a.updatedAt || a.createdAt))
+            .slice(0, 120);
+          FinoDB.setKV('ws_items_v1', next);
+          return next;
+        });
+      },
+      (_authorId, itemId) => {
+        setWorkshopItems((prev) => {
+          const next = prev.filter((x) => x.id !== itemId);
+          FinoDB.setKV('ws_items_v1', next);
+          return next;
+        });
+      }
+    );
+    return () => unsub();
+  }, [firebaseAuthReady, firebaseUid]);
+
+  // Apply independent title font preference
+  useEffect(() => {
+    applyTitleFontToDocument(settings.titleFont || '');
+  }, [settings.titleFont, activeWorkshopThemeId, activeWorkshopFontPackId]);
+
+  // Silent automatic update check on every app startup, foreground resume & reconnect
+  useEffect(() => {
+    if (!hydrated) return;
+    let active = true;
+
+    const runSilentCheck = (forceStartup = false) => {
+      if (!active || !shouldRunAutoUpdateCheck(forceStartup)) return;
+      checkForAppUpdates(false)
+        .then((upd) => {
+          if (active && upd) {
+            setAvailableUpdate((prev) => (prev?.version === upd.version ? prev : upd));
+          }
+        })
+        .catch(() => {});
+    };
+
+    // Invisible check shortly after every app launch
+    const startupTimer = window.setTimeout(() => runSilentCheck(true), 1200);
+
+    // Silent re-check when returning from background (throttled inside appUpdater)
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runSilentCheck(false);
+      }
+    };
+
+    // Silent retry when connection comes back if startup check failed offline
+    const onOnline = () => {
+      runSilentCheck(false);
+    };
+
+    // Immediate silent alert if a new Service Worker finishes installing in background
+    const unsubSw = subscribeToServiceWorkerUpdates((upd) => {
+      if (active) {
+        setAvailableUpdate((prev) => (prev?.version === upd.version ? prev : upd));
+      }
+    });
+
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', onOnline);
+
+    return () => {
+      active = false;
+      window.clearTimeout(startupTimer);
+      unsubSw();
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', onOnline);
+    };
+  }, [hydrated]);
+
   const [videoFilter, setVideoFilter] = useState<VideoFilterId>('none');
   const [greenBg, setGreenBg] = useState<GreenScreenBgId>('oled');
   const [greenSensitivity, setGreenSensitivity] = useState<number>(0.55);
@@ -609,8 +738,6 @@ export function App() {
   const activeGameMatchRef = useRef<MiniGameMatch | null>(null);
   const handleIncomingGamePacketRef = useRef<(pkt: GameSignalPacket) => void>(() => {});
   const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
-  const remoteKartPosRef = useRef<KartPosPayload | null>(null);
-  const remoteKartEventsRef = useRef<KartEventPayload[]>([]);
   const reactionTimerRef = useRef<number | null>(null);
   const mediaProgressClearRef = useRef<number | null>(null);
   const scheduledMsgsRef = useRef<ScheduledMessage[]>([]);
@@ -657,6 +784,22 @@ export function App() {
       setToastState((prev) => ({ ...prev, visible: false }));
     }, 2400);
   }, []);
+
+  const handleCheckUpdatesManual = useCallback(async () => {
+    setUpdateChecking(true);
+    try {
+      const upd = await checkForAppUpdates(true);
+      if (upd) {
+        setAvailableUpdate(upd);
+      } else {
+        showToast('Ya tienes la última versión instalada');
+      }
+    } catch {
+      showToast('No se pudo comprobar actualizaciones ahora');
+    } finally {
+      setUpdateChecking(false);
+    }
+  }, [showToast]);
 
   const triggerPouSpeech = useCallback((text: string, showGuideBtn = false) => {
     setPouSpeech({ text, showGuideBtn, seq: Date.now() + Math.random() });
@@ -840,8 +983,20 @@ export function App() {
 
   const endActiveCall = useCallback(
     (notify: boolean) => {
+      const wasInCall = Boolean(
+        localRtcPcRef.current ||
+          activeCallRef.current ||
+          incomingCallRef.current ||
+          incomingRtcOfferRef.current ||
+          callTimerIntervalRef.current !== null ||
+          localStreamRef.current
+      );
       stopCallTimer();
       stopCallRingtone();
+      stopWaitingRingtone();
+      if (wasInCall) {
+        playDiscordLeaveSound();
+      }
       pendingIceCandidatesRef.current = [];
       if (notify && (localRtcPcRef.current || activeCallRef.current || incomingCallRef.current || incomingRtcOfferRef.current)) {
         const hangPkt: RtcSignalPacket = {
@@ -876,6 +1031,19 @@ export function App() {
         }
         localRtcPcRef.current = null;
       }
+      if (voiceProcessorRef.current) {
+        voiceProcessorRef.current.stop();
+        voiceProcessorRef.current = null;
+      }
+      if (screenStreamRef.current) {
+        screenStreamRef.current.getTracks().forEach((t) => t.stop());
+        screenStreamRef.current = null;
+      }
+      rawCamTrackRef.current = null;
+      rawAudioTrackRef.current = null;
+      voiceEffectRef.current = 'normal';
+      setVoiceEffect('normal');
+      setVoiceMonitor(false);
       if (videoFilterProcRef.current) {
         videoFilterProcRef.current.stop();
         videoFilterProcRef.current = null;
@@ -894,12 +1062,15 @@ export function App() {
       setCallState((prev) => ({
         ...prev,
         open: false,
+        minimized: false,
         hasRemoteVideo: false,
         hasLocalVideo: false,
         remoteStream: null,
         localStream: null,
         isMicMuted: false,
+        isDeafened: false,
         isCamOff: false,
+        isScreenSharing: false,
         timerText: 'Estableciendo enlace',
       }));
       if (notify) showToast('Llamada finalizada');
@@ -915,6 +1086,7 @@ export function App() {
       const avatar = findMatchedPeerAvatar(peerName);
       setCallState({
         open: true,
+        minimized: false,
         mode,
         peerName,
         peerAvatarData: avatar,
@@ -922,7 +1094,9 @@ export function App() {
         hasRemoteVideo: false,
         hasLocalVideo: mode === 'video' && Boolean(stream && stream.getVideoTracks().length > 0),
         isMicMuted: false,
+        isDeafened: false,
         isCamOff: false,
+        isScreenSharing: false,
         remoteStream: null,
         localStream: stream,
       });
@@ -933,6 +1107,7 @@ export function App() {
   const attachRemoteStream = useCallback(
     (stream: MediaStream, mode: 'audio' | 'video') => {
       stopCallRingtone();
+      stopWaitingRingtone();
       setCallConnStatus('En llamada');
       const hasVid = stream.getVideoTracks().length > 0 && mode === 'video';
       setCallState((prev) => ({
@@ -941,6 +1116,7 @@ export function App() {
         hasRemoteVideo: hasVid,
       }));
       if (callTimerIntervalRef.current === null) {
+        playDiscordJoinSound();
         callSecondsRef.current = 0;
         setCallState((prev) => ({ ...prev, timerText: '00:00' }));
         callTimerIntervalRef.current = window.setInterval(() => {
@@ -1023,6 +1199,128 @@ export function App() {
       hasLocalVideo: !prev.isCamOff,
     }));
   }, []);
+
+  const replaceOutgoingAudioTrack = useCallback(async (newTrack: MediaStreamTrack) => {
+    const curStream = localStreamRef.current;
+    if (curStream) {
+      curStream.getAudioTracks().forEach((t) => {
+        if (t !== newTrack) curStream.removeTrack(t);
+      });
+      if (!curStream.getAudioTracks().includes(newTrack)) {
+        curStream.addTrack(newTrack);
+      }
+    }
+    if (localRtcPcRef.current) {
+      const sender = localRtcPcRef.current.getSenders().find((s) => s.track?.kind === 'audio');
+      if (sender) await sender.replaceTrack(newTrack).catch(() => {});
+    }
+    if (activeCallRef.current && (activeCallRef.current as unknown as { peerConnection?: RTCPeerConnection }).peerConnection) {
+      const pc = (activeCallRef.current as unknown as { peerConnection?: RTCPeerConnection }).peerConnection;
+      const sender = pc?.getSenders().find((s) => s.track?.kind === 'audio');
+      if (sender) await sender.replaceTrack(newTrack).catch(() => {});
+    }
+  }, []);
+
+  const handleChangeVoiceEffect = useCallback(
+    async (effect: VoiceEffectId) => {
+      voiceEffectRef.current = effect;
+      setVoiceEffect(effect);
+      const curStream = localStreamRef.current;
+      if (!curStream) return;
+      if (!rawAudioTrackRef.current) {
+        rawAudioTrackRef.current =
+          rawLocalStreamRef.current?.getAudioTracks()[0] ||
+          curStream.getAudioTracks()[0] ||
+          null;
+      }
+      const rawTrack = rawAudioTrackRef.current;
+      if (!rawTrack) return;
+
+      if (effect === 'normal') {
+        if (voiceProcessorRef.current) {
+          voiceProcessorRef.current.stop();
+          voiceProcessorRef.current = null;
+        }
+        await replaceOutgoingAudioTrack(rawTrack);
+        showToast('Modificador de voz: Normal');
+        return;
+      }
+      if (!voiceProcessorRef.current) {
+        voiceProcessorRef.current = new VoiceEffectProcessor();
+        const processedStream = voiceProcessorRef.current.start(new MediaStream([rawTrack]), effect);
+        voiceProcessorRef.current.setMonitor(voiceMonitor);
+        const processedTrack = processedStream.getAudioTracks()[0];
+        if (processedTrack) {
+          await replaceOutgoingAudioTrack(processedTrack);
+        }
+      } else {
+        voiceProcessorRef.current.setEffect(effect);
+      }
+      showToast('Voz modificada activa');
+    },
+    [replaceOutgoingAudioTrack, showToast, voiceMonitor]
+  );
+
+  const handleToggleVoiceMonitor = useCallback(() => {
+    setVoiceMonitor((prev) => {
+      const next = !prev;
+      voiceProcessorRef.current?.setMonitor(next);
+      return next;
+    });
+  }, []);
+
+  const stopScreenShare = useCallback(async () => {
+    if (screenStreamRef.current) {
+      screenStreamRef.current.getTracks().forEach((t) => t.stop());
+      screenStreamRef.current = null;
+    }
+    const camTrack = rawCamTrackRef.current || rawLocalStreamRef.current?.getVideoTracks()[0] || null;
+    if (camTrack) {
+      await replaceOutgoingVideoTrack(camTrack);
+    }
+    rawCamTrackRef.current = null;
+    setCallState((prev) => ({
+      ...prev,
+      isScreenSharing: false,
+      hasLocalVideo: Boolean(camTrack) && !prev.isCamOff,
+    }));
+  }, [replaceOutgoingVideoTrack]);
+
+  const handleToggleScreenShare = useCallback(async () => {
+    if (screenStreamRef.current) {
+      await stopScreenShare();
+      showToast('Dejaste de compartir pantalla');
+      return;
+    }
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      showToast('Tu navegador no permite compartir pantalla aquí');
+      return;
+    }
+    try {
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({
+        video: true,
+        audio: false,
+      });
+      const screenTrack = displayStream.getVideoTracks()[0];
+      if (!screenTrack) return;
+      if (!rawCamTrackRef.current && localStreamRef.current) {
+        rawCamTrackRef.current = localStreamRef.current.getVideoTracks()[0] || null;
+      }
+      screenStreamRef.current = displayStream;
+      screenTrack.onended = () => {
+        void stopScreenShare();
+      };
+      await replaceOutgoingVideoTrack(screenTrack);
+      setCallState((prev) => ({
+        ...prev,
+        isScreenSharing: true,
+        hasLocalVideo: true,
+      }));
+      showToast('Compartiendo pantalla en la llamada');
+    } catch {
+      showToast('Compartir pantalla cancelado');
+    }
+  }, [replaceOutgoingVideoTrack, showToast, stopScreenShare]);
 
   const prepareCallStreamWithFilter = useCallback((rawStream: MediaStream, mode: 'audio' | 'video'): MediaStream => {
     rawLocalStreamRef.current = rawStream;
@@ -1123,14 +1421,18 @@ export function App() {
         greenBgImageUrlRef.current = url;
         setGreenBg('image');
         greenBgRef.current = 'image';
-        videoFilterProcRef.current?.updateOptions({ greenBg: 'image', greenBgImageUrl: url });
+        if (videoFilterRef.current !== 'green_screen') {
+          void handleChangeVideoFilter('green_screen');
+        } else {
+          videoFilterProcRef.current?.updateOptions({ greenBg: 'image', greenBgImageUrl: url });
+        }
         showToast('Fondo de pantalla verde actualizado');
       };
       reader.readAsDataURL(file);
     } catch {
       showToast('No se pudo cargar la imagen de fondo');
     }
-  }, [showToast]);
+  }, [handleChangeVideoFilter, showToast]);
 
   const handleFlipCamera = useCallback(async () => {
     const nextFacing: 'user' | 'environment' = callFacingMode === 'user' ? 'environment' : 'user';
@@ -1192,16 +1494,25 @@ export function App() {
 
   const startWebRtcCall = useCallback(
     async (mode: 'audio' | 'video', isGlobal: boolean, displayPeerName: string) => {
+      // Call screen & waiting ringtone are already open; acquire mic/camera smoothly
       let stream: MediaStream;
       try {
         const raw = await getUserMediaStream(mode, callFacingMode);
         stream = prepareCallStreamWithFilter(raw, mode);
       } catch {
         showToast('Permiso de micrófono/cámara requerido');
+        stopWaitingRingtone();
         return;
       }
       pendingIceCandidatesRef.current = [];
       localStreamRef.current = stream;
+      setCallState((prev) => ({
+        ...prev,
+        open: true,
+        peerName: displayPeerName || prev.peerName,
+        localStream: stream,
+        hasLocalVideo: mode === 'video' && stream.getVideoTracks().length > 0,
+      }));
       const pc = new RTCPeerConnection({
         iceServers: isGlobal ? GLOBAL_ICE_SERVERS : [{ urls: 'stun:stun.l.google.com:19302' }],
       });
@@ -1220,7 +1531,6 @@ export function App() {
       pc.ontrack = (e) => {
         if (e.streams && e.streams[0]) attachRemoteStream(e.streams[0], mode);
       };
-      openCallStageUI(displayPeerName, mode, stream);
       const offer = await pc.createOffer();
       await pc.setLocalDescription(offer);
       transportRef.current?.publishRtcSignal({
@@ -1232,28 +1542,73 @@ export function App() {
         sdp: offer,
       });
     },
-    [attachRemoteStream, bindRtcPcState, callFacingMode, getUserMediaStream, openCallStageUI, prepareCallStreamWithFilter, showToast]
+    [attachRemoteStream, bindRtcPcState, callFacingMode, getUserMediaStream, prepareCallStreamWithFilter, showToast]
   );
 
   const startOutgoingCall = useCallback(
-    async (mode: 'audio' | 'video') => {
+    async (mode: 'audio' | 'video', fallbackPeerName?: string) => {
       if (selectedTransportRef.current === 'bluetooth') {
         showToast('Usa Hotspot o Online Global para llamadas');
         return;
       }
       const peers = Array.from(roomPeersRef.current.values());
-      if (!peers.length) {
-        if (selectedTransportRef.current === 'hotspot') {
-          showToast('Conecta el otro celular por Hotspot a la misma sala');
-          setOfflineModalOpen(true);
-        } else {
-          showToast('Tu amigo aún no ha entrado a la sala');
-        }
+      const target = peers.length
+        ? peers.sort((a, b) => (b.lastSeenLocal || b.ts || 0) - (a.lastSeenLocal || a.ts || 0))[0]
+        : null;
+      const initialName =
+        target?.name || fallbackPeerName || (selectedTransportRef.current === 'hotspot' ? 'Hotspot' : 'Esperando conexión…');
+
+      if (!target && selectedTransportRef.current === 'hotspot') {
+        showToast('Conecta el otro celular por Hotspot a la misma sala');
+        setOfflineModalOpen(true);
         return;
       }
-      const target = peers.sort(
-        (a, b) => (b.lastSeenLocal || b.ts || 0) - (a.lastSeenLocal || a.ts || 0)
-      )[0];
+
+      // Immediately enter the call screen, play Discord join chime, and start waiting tone
+      openCallStageUI(initialName, mode, null);
+      playDiscordJoinSound();
+      startWaitingRingtone();
+
+      if (!target) {
+        const room = currentRoomRef.current;
+        const callLabel =
+          mode === 'video'
+            ? '📹 Videollamada iniciada — toca para unirte'
+            : '📞 Llamada de voz iniciada — toca para unirte';
+        if (room) {
+          const notice: ChatMessage = {
+            id: `m_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+            senderId: CLIENT_ID,
+            senderName: currentUserRef.current || myProfileRef.current.name || 'Usuario',
+            text: callLabel,
+            image: '',
+            sticker: '',
+            audio: '',
+            audioDuration: 0,
+            ts: Date.now(),
+            room,
+          };
+          const delivered = transportRef.current?.sendChatMessage(notice) ?? false;
+          notice.deliveryStatus = delivered ? 'sent' : 'pending';
+          if (!delivered) {
+            pendingOutboxRef.current = [...pendingOutboxRef.current, notice].slice(-40);
+            try {
+              localStorage.setItem('finomessage_outbox_v1', JSON.stringify(pendingOutboxRef.current));
+            } catch {
+              // ignore quota errors
+            }
+          }
+          if (navigator.onLine) {
+            void syncMessageToFirestore(room, notice.id, CLIENT_ID, notice.senderName, notice.text);
+          }
+          setMessages((prev) =>
+            prev.some((m) => m.id === notice.id) ? prev : [...prev, notice]
+          );
+        }
+        await startWebRtcCall(mode, true, initialName);
+        return;
+      }
+
       const mgr = transportRef.current;
       if (mgr && mgr.isPeerOpen() && target.peerId && target.peerId !== mgr.getMyPeerId()) {
         let stream: MediaStream;
@@ -1262,6 +1617,7 @@ export function App() {
           stream = prepareCallStreamWithFilter(raw, mode);
         } catch {
           showToast('Permiso de micrófono/cámara requerido');
+          stopWaitingRingtone();
           return;
         }
         localStreamRef.current = stream;
@@ -1271,20 +1627,19 @@ export function App() {
         });
         if (call) {
           openCallStageWithPeerCall(call, target.name || 'Participante', mode, stream);
+          startWaitingRingtone();
           return;
         }
       }
-      await startWebRtcCall(
-        mode,
-        true,
-        target.name || (selectedTransportRef.current === 'hotspot' ? 'Hotspot' : 'Participante')
-      );
+      await startWebRtcCall(mode, true, initialName);
     },
-    [callFacingMode, getUserMediaStream, openCallStageWithPeerCall, prepareCallStreamWithFilter, showToast, startWebRtcCall]
+    [callFacingMode, getUserMediaStream, openCallStageUI, openCallStageWithPeerCall, prepareCallStreamWithFilter, showToast, startWebRtcCall]
   );
 
   const acceptIncomingCall = useCallback(async () => {
     stopCallRingtone();
+    stopWaitingRingtone();
+    playDiscordJoinSound();
     if (incomingRtcOfferRef.current) {
       const offerMsg = incomingRtcOfferRef.current;
       incomingRtcOfferRef.current = null;
@@ -1557,6 +1912,9 @@ export function App() {
         sticker: msg.deletedForAll ? '' : String(msg.sticker || ''),
         stickerAudio: msg.deletedForAll ? '' : String(msg.stickerAudio || ''),
         stickerAudioDuration: Number(msg.stickerAudioDuration || 0),
+        stickerIsVideo: Boolean(msg.stickerIsVideo),
+        stickerMuted: Boolean(msg.stickerMuted),
+        stickerTextOverlay: msg.deletedForAll ? undefined : msg.stickerTextOverlay,
         audio: msg.deletedForAll ? '' : String(msg.audio || ''),
         audioDuration: Number(msg.audioDuration || 0),
         gift: msg.deletedForAll ? null : parsedGift,
@@ -1607,6 +1965,7 @@ export function App() {
           body: preview,
           tag: `fino_msg_${room}`,
           room,
+          force: !inChatRef.current,
         });
       }
     },
@@ -1783,6 +2142,9 @@ export function App() {
                   : 'Llamada de voz entrante en FinoMessage',
               tag: 'fino_call_incoming',
               room: currentRoomRef.current,
+              force: true,
+              requireInteraction: true,
+              vibrate: [240, 100, 240, 100, 240],
             });
             return;
           }
@@ -1829,6 +2191,9 @@ export function App() {
                 : 'Llamada de voz entrante en FinoMessage',
             tag: 'fino_call_incoming',
             room: currentRoomRef.current,
+            force: true,
+            requireInteraction: true,
+            vibrate: [240, 100, 240, 100, 240],
           });
         },
         onMediaTransferProgress: (info) => {
@@ -2065,6 +2430,9 @@ export function App() {
       if (document.visibilityState === 'visible') {
         setIsOnline(navigator.onLine);
         mgr.reconnectIfNeeded(buildDirectoryCardPayload());
+      } else {
+        // Minimize active call instead of hanging up when user switches apps
+        setCallState((prev) => (prev.open && !prev.minimized ? { ...prev, minimized: true } : prev));
       }
     };
     window.addEventListener('online', onOnline);
@@ -2754,6 +3122,13 @@ export function App() {
         if (pkt.targetId && !myKnownIds.has(pkt.targetId)) return;
         setIncomingGameInvite({ match: pkt.match });
         playGameInviteSound();
+        void showBackgroundNotification({
+          title: `🎮 ${pkt.match.hostName || 'Un amigo'} te invitó a jugar`,
+          body: `Partida: ${getMiniGameTitle(pkt.match.gameId)} en sala #${pkt.room}`,
+          tag: `fino_game_${pkt.match.matchId}`,
+          room: pkt.room,
+          force: true,
+        });
         return;
       }
 
@@ -2772,15 +3147,9 @@ export function App() {
           reactionGuestMs: null,
           reactionHostFoul: false,
           reactionGuestFoul: false,
-          kartStartAt: cur.gameId === 'kart3d' ? Date.now() + 500 : cur.kartStartAt,
         };
         activeGameMatchRef.current = next;
         setActiveGameMatch(next);
-        if (next.gameId === 'kart3d') {
-          remoteKartPosRef.current = null;
-          remoteKartEventsRef.current = [];
-          setGameModalOpen(false);
-        }
         transportRef.current?.publishGamePacket({
           kind: 'game_state',
           room: cur.room,
@@ -2816,13 +3185,6 @@ export function App() {
           playGameMoveSound();
         }
 
-        if (pkt.match.gameId === 'kart3d' && pkt.match.status === 'PLAYING') {
-          if (cur.status !== 'PLAYING') {
-            remoteKartPosRef.current = null;
-            remoteKartEventsRef.current = [];
-          }
-          setGameModalOpen(false);
-        }
         activeGameMatchRef.current = pkt.match;
         setActiveGameMatch(pkt.match);
         return;
@@ -2935,17 +3297,16 @@ export function App() {
         return;
       }
 
-      if (pkt.kind === 'game_kart_pos') {
-        const cur = activeGameMatchRef.current;
-        if (!cur || cur.matchId !== pkt.matchId || pkt.clientId === CLIENT_ID) return;
-        remoteKartPosRef.current = pkt.pos;
-        return;
-      }
-
-      if (pkt.kind === 'game_kart_event') {
-        const cur = activeGameMatchRef.current;
-        if (!cur || cur.matchId !== pkt.matchId || pkt.clientId === CLIENT_ID) return;
-        remoteKartEventsRef.current.push(pkt.event);
+      if (pkt.kind === 'game_party_event') {
+        if (pkt.clientId === CLIENT_ID) return;
+        partyEventSeqRef.current += 1;
+        setPartyGameEvent({
+          gameId: pkt.gameId,
+          senderId: pkt.clientId,
+          senderName: pkt.senderName || 'Jugador',
+          payload: pkt.payload,
+          seq: partyEventSeqRef.current,
+        });
         return;
       }
 
@@ -3017,13 +3378,7 @@ export function App() {
       activeGameMatchRef.current = accepted;
       setActiveGameMatch(accepted);
       setIncomingGameInvite(null);
-      if (accepted.gameId === 'kart3d') {
-        remoteKartPosRef.current = null;
-        remoteKartEventsRef.current = [];
-        setGameModalOpen(false);
-      } else {
-        setGameModalOpen(true);
-      }
+      setGameModalOpen(true);
       transportRef.current?.publishGamePacket({
         kind: 'game_accept',
         room: currentRoomRef.current,
@@ -3519,8 +3874,6 @@ export function App() {
         ts: Date.now(),
       });
     }
-    remoteKartPosRef.current = null;
-    remoteKartEventsRef.current = [];
     activeGameMatchRef.current = null;
     setActiveGameMatch(null);
     if (!keepModalOpen) setGameModalOpen(false);
@@ -3696,6 +4049,9 @@ export function App() {
       sticker?: string;
       stickerAudio?: string;
       stickerAudioDuration?: number;
+      stickerIsVideo?: boolean;
+      stickerMuted?: boolean;
+      stickerTextOverlay?: StickerTextOverlay;
       audio?: string;
       audioDuration?: number;
       gift?: GiftBoxPayload | null;
@@ -3719,6 +4075,9 @@ export function App() {
         sticker: data.sticker || '',
         stickerAudio: data.stickerAudio || '',
         stickerAudioDuration: data.stickerAudioDuration || 0,
+        stickerIsVideo: Boolean(data.stickerIsVideo),
+        stickerMuted: Boolean(data.stickerMuted),
+        stickerTextOverlay: data.stickerTextOverlay,
         audio: data.audio || '',
         audioDuration: data.audioDuration || 0,
         gift: data.gift || null,
@@ -4019,14 +4378,42 @@ export function App() {
   );
 
   const sendStickerPayload = useCallback(
-    async (src: string, stickerAudio?: string, stickerAudioDuration?: number) => {
+    async (
+      src: string,
+      stickerAudio?: string,
+      stickerAudioDuration?: number,
+      stickerMeta?: {
+        isVideo?: boolean;
+        muted?: boolean;
+        textOverlay?: StickerTextOverlay;
+      }
+    ) => {
       sendChatPayload({
         sticker: src,
         stickerAudio: stickerAudio || '',
         stickerAudioDuration: stickerAudioDuration || 0,
+        stickerIsVideo: Boolean(stickerMeta?.isVideo),
+        stickerMuted: Boolean(stickerMeta?.muted),
+        stickerTextOverlay: stickerMeta?.textOverlay,
       });
     },
     [sendChatPayload]
+  );
+
+  const handleSendPartyEvent = useCallback(
+    (gameId: PartyGameId, payload: Record<string, unknown>) => {
+      const room = currentRoomRef.current || 'global';
+      transportRef.current?.publishGamePacket({
+        kind: 'game_party_event',
+        room,
+        clientId: CLIENT_ID,
+        senderName: currentUserRef.current || myProfileRef.current.name || 'Jugador',
+        gameId,
+        payload,
+        ts: Date.now(),
+      });
+    },
+    []
   );
 
   // ---------- WORKSHOP / MODS ACTIONS ----------
@@ -4187,49 +4574,8 @@ export function App() {
 
   const handlePublishWorkshopItem = useCallback(
     (item: WorkshopItem) => {
-      const now = Date.now();
-      if (item.kind === 'theme' && now < workshopCooldowns.lastThemeAt + THEME_COOLDOWN_MS) {
-        showToast('Debes esperar 10 minutos entre temas');
-        return;
-      }
-      if (
-        item.kind === 'font_pack' &&
-        now < (workshopCooldowns.lastFontPackAt || 0) + FONT_PACK_COOLDOWN_MS
-      ) {
-        showToast('Debes esperar 5 minutos entre paquetes de fuentes');
-        return;
-      }
-      if (
-        item.kind === 'icon_pack' &&
-        now < (workshopCooldowns.lastIconPackAt || 0) + ICON_PACK_COOLDOWN_MS
-      ) {
-        showToast('Debes esperar 10 minutos entre packs de íconos');
-        return;
-      }
-      if (
-        item.kind === 'sticker_pack' &&
-        now < workshopCooldowns.lastStickerPackAt + STICKER_PACK_COOLDOWN_MS
-      ) {
-        showToast('Debes esperar 2 horas entre paquetes de stickers');
-        return;
-      }
-      if (item.kind === 'game' && now < workshopCooldowns.lastGameAt + GAME_COOLDOWN_MS) {
-        showToast('Debes esperar 2 horas entre juegos');
-        return;
-      }
-      setWorkshopCooldowns((prev) => {
-        const next: WorkshopCooldowns = {
-          lastThemeAt: item.kind === 'theme' ? now : prev.lastThemeAt,
-          lastFontPackAt: item.kind === 'font_pack' ? now : prev.lastFontPackAt || 0,
-          lastIconPackAt: item.kind === 'icon_pack' ? now : prev.lastIconPackAt || 0,
-          lastStickerPackAt: item.kind === 'sticker_pack' ? now : prev.lastStickerPackAt,
-          lastGameAt: item.kind === 'game' ? now : prev.lastGameAt,
-        };
-        FinoDB.setKV('ws_cooldowns_v1', next);
-        return next;
-      });
       setWorkshopItems((prev) => {
-        const next = [item, ...prev.filter((x) => x.id !== item.id)].slice(0, 80);
+        const next = [item, ...prev.filter((x) => x.id !== item.id)].slice(0, 120);
         FinoDB.setKV('ws_items_v1', next);
         return next;
       });
@@ -4240,13 +4586,14 @@ export function App() {
         return next;
       });
       const published = transportRef.current?.publishWorkshopItem(item);
+      void publishWorkshopItemToFirestore(item);
       showToast(
         published
-          ? '¡Publicado en la Workshop!'
-          : 'Guardado en tu dispositivo (se compartirá al conectar)'
+          ? '¡Publicado para todos en la Workshop!'
+          : 'Guardado y sincronizando con la comunidad'
       );
     },
-    [showToast, workshopCooldowns]
+    [showToast]
   );
 
   const handleUpdateWorkshopItem = useCallback(
@@ -4266,6 +4613,7 @@ export function App() {
         applyWorkshopIconPackToDocument(item);
       }
       transportRef.current?.publishWorkshopItem(item);
+      void publishWorkshopItemToFirestore(item);
       showToast(`"${item.title}" actualizado`);
     },
     [activeWorkshopFontPackId, activeWorkshopIconPackId, activeWorkshopThemeId, showToast]
@@ -4298,6 +4646,7 @@ export function App() {
         FinoDB.setKV('ws_active_iconpack_v1', null);
       }
       transportRef.current?.deleteWorkshopItem(item.kind, item.id, item.authorId);
+      void deleteWorkshopItemFromFirestore(item.id);
       showToast(`"${item.title}" eliminado`);
     },
     [activeWorkshopFontPackId, activeWorkshopIconPackId, activeWorkshopThemeId, showToast]
@@ -4636,19 +4985,16 @@ export function App() {
 
   const visibleStatuses = useMemo(() => {
     const now = Date.now();
-    const friendIds = new Set(friendsList.map((f) => f.id));
     return statuses
       .filter((st) => {
         if (st.expiresAt <= now) return false;
         if (st.authorId === CLIENT_ID) return true;
-        // Only show statuses from added contacts (friends/family)
-        if (!friendIds.has(st.authorId)) return false;
         if (st.privacy === 'selected') return (st.targetIds || []).includes(CLIENT_ID);
         if (st.privacy === 'except') return !(st.targetIds || []).includes(CLIENT_ID);
         return true;
       })
       .sort((a, b) => a.createdAt - b.createdAt);
-  }, [statuses, friendsList]);
+  }, [statuses]);
 
   // ---------- MESSAGE ACTIONS ----------
   const handleToggleFavorite = useCallback(
@@ -4676,6 +5022,9 @@ export function App() {
         sticker: msg.sticker || '',
         stickerAudio: msg.stickerAudio || '',
         stickerAudioDuration: msg.stickerAudioDuration || 0,
+        stickerIsVideo: Boolean(msg.stickerIsVideo),
+        stickerMuted: Boolean(msg.stickerMuted),
+        stickerTextOverlay: msg.stickerTextOverlay,
         audio: msg.audio || '',
         audioDuration: msg.audioDuration || 0,
         gift: msg.gift || null,
@@ -4883,130 +5232,221 @@ export function App() {
     }
   }, [isAudioRecording, sendChatPayload, showToast, stopAudioRecInternals]);
 
-  // ---------- ESCAPE KEY HANDLER ----------
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (lightboxSrc) {
-        setLightboxSrc('');
-        return;
-      }
-      if (statusViewer.open) {
-        setStatusViewer({ open: false, authorId: '' });
-        return;
-      }
-      if (statusesOpen) {
-        setStatusesOpen(false);
-        return;
-      }
-      if (mailOpen) {
-        setMailOpen(false);
-        return;
-      }
-      if (sendReqState.open) {
-        setSendReqState({ open: false, target: null, kind: 'friend_request' });
-        return;
-      }
-      if (activeCustomGame) {
-        setActiveCustomGame(null);
-        return;
-      }
-      if (workshopOpen) {
-        setWorkshopOpen(false);
-        return;
-      }
-      if (kartSoloOpen) {
-        setKartSoloOpen(false);
-        return;
-      }
-      if (chatMenuOpen) {
-        setChatMenuOpen(false);
-        return;
-      }
-      if (quickMenuTarget) {
-        setQuickMenuTarget(null);
-        return;
-      }
-      if (scheduleModal.open) {
-        setScheduleModal({ open: false, text: '', gift: null });
-        return;
-      }
-      if (giftComposerOpen) {
-        setGiftComposerOpen(false);
-        return;
-      }
-      if (forwardSourceMsg) {
-        setForwardSourceMsg(null);
-        return;
-      }
-      if (msgActionsTarget) {
-        setMsgActionsTarget(null);
-        return;
-      }
-      if (favoritesOpen) {
-        setFavoritesOpen(false);
-        return;
-      }
-      if (creditsOpen) {
-        setCreditsOpen(false);
-        return;
-      }
-      if (stickerActionsMsg) {
-        setStickerActionsMsg(null);
-        return;
-      }
-      if (stickerStudio.open) {
-        setStickerStudio({ open: false, editSrc: '' });
-        return;
-      }
-      if (settingsModal.open) {
-        setSettingsModal({ open: false, fromCall: false, focus: false });
-        return;
-      }
-      if (profileModal.open) {
-        setProfileModal((p) => ({ ...p, open: false }));
-        return;
-      }
-      if (roomMembersOpen) {
-        setRoomMembersOpen(false);
-        return;
-      }
-      if (socialHub.open) {
-        setSocialHub((s) => ({ ...s, open: false }));
-        return;
-      }
-      if (offlineModalOpen) {
-        setOfflineModalOpen(false);
-        return;
-      }
-      if (tutorialOpen) {
-        setTutorialOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+  // ---------- ESCAPE + MOBILE HARDWARE/GESTURE BACK NAVIGATION ----------
+  const closeTopLayer = useCallback((): boolean => {
+    if (availableUpdate) {
+      setAvailableUpdate(null);
+      return true;
+    }
+    if (lightboxSrc) {
+      setLightboxSrc('');
+      return true;
+    }
+    if (statusViewer.open) {
+      setStatusViewer({ open: false, authorId: '' });
+      return true;
+    }
+    if (statusesOpen) {
+      setStatusesOpen(false);
+      return true;
+    }
+    if (mailOpen) {
+      setMailOpen(false);
+      return true;
+    }
+    if (sendReqState.open) {
+      setSendReqState({ open: false, target: null, kind: 'friend_request' });
+      return true;
+    }
+    if (activePartyGame) {
+      setActivePartyGame(null);
+      return true;
+    }
+    if (activeCustomGame) {
+      setActiveCustomGame(null);
+      return true;
+    }
+    if (gameModalOpen) {
+      setGameModalOpen(false);
+      return true;
+    }
+    if (feedOpen) {
+      setFeedOpen(false);
+      return true;
+    }
+    if (workshopOpen) {
+      setWorkshopOpen(false);
+      return true;
+    }
+    if (chatMenuOpen) {
+      setChatMenuOpen(false);
+      return true;
+    }
+    if (quickMenuTarget) {
+      setQuickMenuTarget(null);
+      return true;
+    }
+    if (scheduleModal.open) {
+      setScheduleModal({ open: false, text: '', gift: null });
+      return true;
+    }
+    if (giftComposerOpen) {
+      setGiftComposerOpen(false);
+      return true;
+    }
+    if (forwardSourceMsg) {
+      setForwardSourceMsg(null);
+      return true;
+    }
+    if (msgActionsTarget) {
+      setMsgActionsTarget(null);
+      return true;
+    }
+    if (favoritesOpen) {
+      setFavoritesOpen(false);
+      return true;
+    }
+    if (creditsOpen) {
+      setCreditsOpen(false);
+      return true;
+    }
+    if (stickerActionsMsg) {
+      setStickerActionsMsg(null);
+      return true;
+    }
+    if (stickerStudio.open) {
+      setStickerStudio({ open: false, editSrc: '' });
+      return true;
+    }
+    if (settingsModal.open) {
+      setSettingsModal({ open: false, fromCall: false, focus: false });
+      return true;
+    }
+    if (profileModal.open) {
+      setProfileModal((p) => ({ ...p, open: false }));
+      return true;
+    }
+    if (roomMembersOpen) {
+      setRoomMembersOpen(false);
+      return true;
+    }
+    if (socialHub.open) {
+      setSocialHub((s) => ({ ...s, open: false }));
+      return true;
+    }
+    if (offlineModalOpen) {
+      setOfflineModalOpen(false);
+      return true;
+    }
+    if (tutorialOpen) {
+      setTutorialOpen(false);
+      return true;
+    }
+    if (callState.open && !callState.minimized) {
+      setCallState((prev) => ({ ...prev, minimized: true }));
+      return true;
+    }
+    if (inChat) {
+      setInChat(false);
+      return true;
+    }
+    return false;
   }, [
     activeCustomGame,
+    activePartyGame,
+    availableUpdate,
+    callState.minimized,
+    callState.open,
     chatMenuOpen,
     creditsOpen,
     favoritesOpen,
     forwardSourceMsg,
+    gameModalOpen,
     giftComposerOpen,
-    kartSoloOpen,
+    inChat,
     lightboxSrc,
+    mailOpen,
     msgActionsTarget,
     offlineModalOpen,
     profileModal.open,
     quickMenuTarget,
     roomMembersOpen,
     scheduleModal.open,
+    sendReqState.open,
     settingsModal.open,
     socialHub.open,
+    statusesOpen,
+    statusViewer.open,
     stickerActionsMsg,
     stickerStudio.open,
+    feedOpen,
     tutorialOpen,
     workshopOpen,
   ]);
+
+  const closeTopLayerRef = useRef(closeTopLayer);
+  useEffect(() => {
+    closeTopLayerRef.current = closeTopLayer;
+  }, [closeTopLayer]);
+
+  useEffect(() => {
+    // Seed a history guard entry so pressing Back on mobile returns inside the app instead of closing it
+    try {
+      if (!window.history.state?.finoGuard) {
+        window.history.pushState({ finoGuard: true }, '');
+      }
+    } catch {
+      // ignore
+    }
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeTopLayerRef.current();
+      }
+    };
+
+    const onPopState = () => {
+      const handled = closeTopLayerRef.current();
+      if (handled) {
+        try {
+          window.history.pushState({ finoGuard: true }, '');
+        } catch {
+          // ignore
+        }
+      } else {
+        // Keep user inside the app hub instead of unexpectedly exiting
+        try {
+          window.history.pushState({ finoGuard: true }, '');
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    // Capacitor Android back button bridge (when running as installed APK)
+    let capCleanup: (() => void) | null = null;
+    try {
+      const capApp = (window as unknown as {
+        Capacitor?: { Plugins?: { App?: { addListener?: (ev: string, cb: () => void) => { remove: () => void } } } };
+      }).Capacitor?.Plugins?.App;
+      if (capApp?.addListener) {
+        const handle = capApp.addListener('backButton', () => {
+          closeTopLayerRef.current();
+        });
+        capCleanup = () => handle.remove();
+      }
+    } catch {
+      // ignore
+    }
+
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('popstate', onPopState);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('popstate', onPopState);
+      capCleanup?.();
+    };
+  }, []);
 
   // ---------- DERIVED STATUS ----------
   const { peerStatusOnline, peerStatusText } = useMemo(() => {
@@ -5167,6 +5607,7 @@ export function App() {
           onOpenTutorial={() => setTutorialOpen(true)}
           onOpenFavorites={() => setFavoritesOpen(true)}
           onToggleHidePou={handleToggleHidePou}
+          onOpenFeed={() => setFeedOpen(true)}
           onOpenWorkshop={() => {
             setWorkshopOpen(true);
             if (isOnline) {
@@ -5243,8 +5684,8 @@ export function App() {
           }
           onOpenMiniGames={() => setGameModalOpen(true)}
           activeGameMatch={activeGameMatch}
-          onStartVoiceCall={() => startOutgoingCall('audio')}
-          onStartVideoCall={() => startOutgoingCall('video')}
+          onStartVoiceCall={() => startOutgoingCall('audio', activeRoomTitle)}
+          onStartVideoCall={() => startOutgoingCall('video', activeRoomTitle)}
           onUnpinMessage={() => {
             if (!currentRoom) return;
             setPinnedMsg(null);
@@ -5331,6 +5772,8 @@ export function App() {
           setPermsModalOpen(true);
         }}
         onDeleteAccount={handleDeleteAccount}
+        onCheckForUpdates={handleCheckUpdatesManual}
+        updateChecking={updateChecking}
         onToast={showToast}
       />
 
@@ -5582,9 +6025,9 @@ export function App() {
           }
         }}
         onSendInvite={handleSendGameInvite}
-        onPlayKartSolo={() => {
+        onOpenPartyGame={(gid) => {
           setGameModalOpen(false);
-          setKartSoloOpen(true);
+          setActivePartyGame(gid);
         }}
         onAcceptInvite={() => handleAcceptGameInvite()}
         onDeclineInvite={() => handleDeclineGameInvite()}
@@ -5720,74 +6163,49 @@ export function App() {
         );
       })()}
 
-      {/* 3D Mario-Kart-style Racing Game */}
-      {(kartSoloOpen ||
-        (activeGameMatch?.gameId === 'kart3d' && activeGameMatch.status === 'PLAYING')) && (
-        <KartRace3D
+      {/* Party Games (1-8 players, Chat + In-Call Activities) */}
+      <Suspense fallback={null}>
+        <PartyGamesModal
+          open={Boolean(activePartyGame)}
+          gameId={activePartyGame}
+          roomCode={currentRoom || 'global'}
           myName={currentUser || myProfile.name || 'Tú'}
-          rivalName={
-            kartSoloOpen
-              ? 'Turbo Bot'
-              : activeGameMatch?.hostId === CLIENT_ID
-              ? activeGameMatch.guestName || 'Rival'
-              : activeGameMatch?.hostName || 'Rival'
-          }
-          isHost={kartSoloOpen ? true : activeGameMatch?.hostId === CLIENT_ID}
-          isSolo={kartSoloOpen}
-          remotePosRef={kartSoloOpen ? undefined : remoteKartPosRef}
-          remoteEventsRef={kartSoloOpen ? undefined : remoteKartEventsRef}
-          onSendPos={
-            kartSoloOpen || !activeGameMatch
-              ? undefined
-              : (pos) => {
-                  const cur = activeGameMatchRef.current;
-                  if (!cur || cur.gameId !== 'kart3d') return;
-                  const role: MiniGameRole = cur.hostId === CLIENT_ID ? 'host' : 'guest';
-                  transportRef.current?.publishGamePacket({
-                    kind: 'game_kart_pos',
-                    room: cur.room,
-                    clientId: CLIENT_ID,
-                    matchId: cur.matchId,
-                    role,
-                    pos,
-                    ts: Date.now(),
-                  });
-                }
-          }
-          onSendEvent={
-            kartSoloOpen || !activeGameMatch
-              ? undefined
-              : (ev) => {
-                  const cur = activeGameMatchRef.current;
-                  if (!cur || cur.gameId !== 'kart3d') return;
-                  const role: MiniGameRole = cur.hostId === CLIENT_ID ? 'host' : 'guest';
-                  transportRef.current?.publishGamePacket({
-                    kind: 'game_kart_event',
-                    room: cur.room,
-                    clientId: CLIENT_ID,
-                    matchId: cur.matchId,
-                    role,
-                    event: ev,
-                    ts: Date.now(),
-                  });
-                }
-          }
-          onRaceFinish={(ms, won) => {
-            if (kartSoloOpen) {
-              showToast(won ? `¡Ganaste en ${(ms / 1000).toFixed(1)}s!` : 'Carrera terminada');
-            } else {
-              showToast(won ? `¡1° lugar! ${(ms / 1000).toFixed(1)}s` : `Finalizaste en ${(ms / 1000).toFixed(1)}s`);
-            }
+          roomPeers={Array.from(roomPeers.values())}
+          inCall={callState.open}
+          isMicMuted={callState.isMicMuted}
+          isCamOff={callState.isCamOff}
+          videoFilter={videoFilter}
+          voiceEffect={voiceEffect}
+          onToggleMic={() => {
+            if (!localStreamRef.current) return;
+            const next = !callState.isMicMuted;
+            localStreamRef.current.getAudioTracks().forEach((t) => {
+              t.enabled = !next;
+            });
+            rawLocalStreamRef.current?.getAudioTracks().forEach((t) => {
+              t.enabled = !next;
+            });
+            setCallState((prev) => ({ ...prev, isMicMuted: next }));
           }}
-          onExit={() => {
-            if (kartSoloOpen) {
-              setKartSoloOpen(false);
-            } else {
-              handleLeaveGameMatch(false);
-            }
+          onToggleCam={() => {
+            if (!localStreamRef.current) return;
+            const next = !callState.isCamOff;
+            localStreamRef.current.getVideoTracks().forEach((t) => {
+              t.enabled = !next;
+            });
+            rawLocalStreamRef.current?.getVideoTracks().forEach((t) => {
+              t.enabled = !next;
+            });
+            setCallState((prev) => ({ ...prev, isCamOff: next }));
           }}
+          onChangeVideoFilter={handleChangeVideoFilter}
+          onChangeVoiceEffect={handleChangeVoiceEffect}
+          latestEvent={partyGameEvent}
+          onSendPartyEvent={handleSendPartyEvent}
+          onSwitchGame={(gid) => setActivePartyGame(gid)}
+          onClose={() => setActivePartyGame(null)}
         />
-      )}
+      </Suspense>
 
       <IncomingGameBanner
         invite={incomingGameInvite}
@@ -5806,19 +6224,29 @@ export function App() {
 
       <CallOverlay
         open={callState.open}
+        minimized={callState.minimized}
         mode={callState.mode}
+        myName={currentUser || myProfile.name || 'Tú'}
+        myAvatarData={myProfile.avatarData || ''}
         peerName={callState.peerName}
         peerAvatarData={callState.peerAvatarData}
+        roomLabel={currentRoom ? `#${currentRoom}` : 'Canal de voz'}
         timerText={callState.timerText}
         connectionStatus={callConnStatus}
         hasRemoteVideo={callState.hasRemoteVideo}
         hasLocalVideo={callState.hasLocalVideo}
         isMicMuted={callState.isMicMuted}
+        isDeafened={callState.isDeafened}
         isCamOff={callState.isCamOff}
+        isScreenSharing={callState.isScreenSharing}
+        voiceEffect={voiceEffect}
+        voiceMonitor={voiceMonitor}
         settings={settings}
         callWallpaperVideoUrl={callWallpaperVideoUrl}
         remoteStream={callState.remoteStream}
         localStream={callState.localStream}
+        onMinimize={() => setCallState((prev) => ({ ...prev, minimized: true }))}
+        onExpand={() => setCallState((prev) => ({ ...prev, minimized: false }))}
         onOpenCallWallpaperSettings={() =>
           setSettingsModal({ open: true, fromCall: true, focus: 'callwp' })
         }
@@ -5828,7 +6256,13 @@ export function App() {
           localStreamRef.current.getAudioTracks().forEach((t) => {
             t.enabled = !next;
           });
+          rawLocalStreamRef.current?.getAudioTracks().forEach((t) => {
+            t.enabled = !next;
+          });
           setCallState((prev) => ({ ...prev, isMicMuted: next }));
+        }}
+        onToggleDeafen={() => {
+          setCallState((prev) => ({ ...prev, isDeafened: !prev.isDeafened }));
         }}
         onToggleCam={() => {
           if (!localStreamRef.current) return;
@@ -5841,9 +6275,14 @@ export function App() {
           });
           setCallState((prev) => ({ ...prev, isCamOff: next }));
         }}
+        onToggleScreenShare={handleToggleScreenShare}
+        onChangeVoiceEffect={handleChangeVoiceEffect}
+        onToggleVoiceMonitor={handleToggleVoiceMonitor}
+        onOpenGames={() => setGameModalOpen(true)}
         onFlipCamera={callState.mode === 'video' ? handleFlipCamera : undefined}
         videoFilter={videoFilter}
         greenBg={greenBg}
+        greenBgImageUrl={greenBgImageUrl}
         greenSensitivity={greenSensitivity}
         onChangeVideoFilter={handleChangeVideoFilter}
         onChangeGreenBg={handleChangeGreenBg}
@@ -5852,47 +6291,64 @@ export function App() {
         onHangup={() => endActiveCall(true)}
       />
 
-      {/* Workshop de Mods & Juegos de la Comunidad */}
-      <WorkshopModal
-        open={workshopOpen}
-        isOnline={isOnline && selectedTransport === 'internet'}
-        myName={currentUser || myProfile.name || 'Creador'}
-        communityItems={workshopItems}
-        downloadedIds={workshopDownloadedIds}
-        activeThemeId={activeWorkshopThemeId}
-        activeFontPackId={activeWorkshopFontPackId}
-        activeIconPackId={activeWorkshopIconPackId}
-        cooldowns={workshopCooldowns}
-        onClose={() => setWorkshopOpen(false)}
-        onDownloadItem={handleDownloadWorkshopItem}
-        onApplyTheme={handleApplyWorkshopTheme}
-        onApplyFontPack={handleApplyWorkshopFontPack}
-        onApplyIconPack={handleApplyWorkshopIconPack}
-        onPublishItem={handlePublishWorkshopItem}
-        onUpdateItem={handleUpdateWorkshopItem}
-        onDeleteItem={handleDeleteWorkshopItem}
-        onPlayGame={(g) => setActiveCustomGame(g)}
-        onToast={showToast}
-      />
-
-      {activeCustomGame &&
-      (activeCustomGame.template === 'duel1v1' ||
-        activeCustomGame.template === 'pong1v1' ||
-        activeCustomGame.template === 'penalties1v1') ? (
-        <Duel1v1GameModal
-          game={activeCustomGame}
-          canShareToChat={Boolean(inChat && currentRoom)}
-          onClose={() => setActiveCustomGame(null)}
-          onShareTextToChat={(txt) => sendChatPayload({ text: txt })}
+      {/* Workshop de Mods & Juegos de la Comunidad (lazy-loaded) */}
+      <Suspense fallback={null}>
+        <WorkshopModal
+          open={workshopOpen}
+          isOnline={isOnline}
+          myName={currentUser || myProfile.name || 'Creador'}
+          communityItems={workshopItems}
+          downloadedIds={workshopDownloadedIds}
+          activeThemeId={activeWorkshopThemeId}
+          activeFontPackId={activeWorkshopFontPackId}
+          activeIconPackId={activeWorkshopIconPackId}
+          cooldowns={workshopCooldowns}
+          onClose={() => setWorkshopOpen(false)}
+          onDownloadItem={handleDownloadWorkshopItem}
+          onApplyTheme={handleApplyWorkshopTheme}
+          onApplyFontPack={handleApplyWorkshopFontPack}
+          onApplyIconPack={handleApplyWorkshopIconPack}
+          onPublishItem={handlePublishWorkshopItem}
+          onUpdateItem={handleUpdateWorkshopItem}
+          onDeleteItem={handleDeleteWorkshopItem}
+          onPlayGame={(g) => setActiveCustomGame(g)}
+          onToast={showToast}
         />
-      ) : (
+      </Suspense>
+
+      {/* Muro social tipo Facebook: Memes, Fotos, Videos y Reels (lazy-loaded) */}
+      <Suspense fallback={null}>
+        <SocialFeedModal
+          open={feedOpen}
+          myProfile={myProfile}
+          myName={currentUser || myProfile.name || 'Usuario'}
+          onClose={() => setFeedOpen(false)}
+          onToast={showToast}
+        />
+      </Suspense>
+
+      <Suspense fallback={null}>
         <CustomGamePlayModal
           game={activeCustomGame}
           canShareToChat={Boolean(inChat && currentRoom)}
           onClose={() => setActiveCustomGame(null)}
           onShareTextToChat={(txt) => sendChatPayload({ text: txt })}
         />
-      )}
+      </Suspense>
+
+      {/* In-App GitHub Update Prompt */}
+      <Suspense fallback={null}>
+        <AppUpdateModal
+          update={availableUpdate}
+          onDismiss={() => {
+            if (availableUpdate?.version) {
+              dismissUpdateVersion(availableUpdate.version);
+            }
+            setAvailableUpdate(null);
+          }}
+          onToast={showToast}
+        />
+      </Suspense>
 
       {/* Send Request with optional short message */}
       <SendRequestModal

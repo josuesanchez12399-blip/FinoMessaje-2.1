@@ -42,6 +42,7 @@ interface EntryHubProps {
   onOpenFavorites: () => void;
   onToggleHidePou?: () => void;
   onOpenWorkshop?: () => void;
+  onOpenFeed?: () => void;
   onOpenCreatorSecret?: () => void;
   onOpenVerifiedPanel?: () => void;
   activeIconPack?: WorkshopIconPackItem | null;
@@ -105,6 +106,7 @@ export const EntryHub: React.FC<EntryHubProps> = ({
   onOpenFavorites,
   onToggleHidePou,
   onOpenWorkshop,
+  onOpenFeed,
   onOpenCreatorSecret,
   onOpenVerifiedPanel,
   activeIconPack = null,
@@ -418,6 +420,23 @@ export const EntryHub: React.FC<EntryHubProps> = ({
             </button>
           )}
 
+          {onOpenFeed && (
+            <button
+              id="openFeedEntryBtn"
+              className="wa-ghost-icon-btn"
+              type="button"
+              aria-label="Muro y Reels"
+              title="Muro, memes y Reels"
+              onClick={onOpenFeed}
+            >
+              <svg viewBox="0 0 24 24">
+                <rect x="3" y="3" width="18" height="18" rx="4" />
+                <line x1="3" y1="9" x2="21" y2="9" />
+                <polygon points="10 12 16 15 10 18 10 12" />
+              </svg>
+            </button>
+          )}
+
           {onOpenWorkshop && (
             <button
               id="openWorkshopEntryBtn"
@@ -692,6 +711,15 @@ export const EntryHub: React.FC<EntryHubProps> = ({
                 {f.label}
               </button>
             ))}
+            {onOpenFeed && (
+              <button
+                type="button"
+                className="fino-filter-chip fb-entry-chip"
+                onClick={onOpenFeed}
+              >
+                Muro · Reels
+              </button>
+            )}
           </div>
 
           <div className="wa-list-scroll wa-chat-list fino-card-list">

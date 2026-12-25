@@ -26,15 +26,10 @@ import {
   BUILTIN_WORKSHOP_GAMES,
   BUILTIN_WORKSHOP_ICON_PACKS,
   BUILTIN_WORKSHOP_THEMES,
-  FONT_PACK_COOLDOWN_MS,
-  formatCooldownRemaining,
-  GAME_COOLDOWN_MS,
-  ICON_PACK_COOLDOWN_MS,
   isWallpaperImageUrl,
+  MAX_STICKERS_PER_PACK,
   registerCustomFontFace,
   resolveWallpaperCssValue,
-  STICKER_PACK_COOLDOWN_MS,
-  THEME_COOLDOWN_MS,
   WORKSHOP_FONT_LABELS,
   WORKSHOP_FONT_STACKS,
   WORKSHOP_WALLPAPER_PRESETS,
@@ -233,7 +228,6 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
   const [editingItem, setEditingItem] = useState<WorkshopItem | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [filterMode, setFilterMode] = useState<'all' | 'installed' | 'mine'>('all');
-  const [nowTick, setNowTick] = useState(Date.now());
 
   // Theme creator state
   const [tTitle, setTTitle] = useState('');
@@ -302,33 +296,11 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
   const iconTargetSlotRef = useRef<keyof WorkshopIconSlots | null>(null);
   const [showIconColorPicker, setShowIconColorPicker] = useState(false);
 
-  useEffect(() => {
-    if (!open) return;
-    const id = window.setInterval(() => setNowTick(Date.now()), 1000);
-    return () => window.clearInterval(id);
-  }, [open]);
-
-  // Ensure any custom font packs in catalog register their @font-face for preview cards
-  useEffect(() => {
-    if (!open) return;
-    communityItems.forEach((it) => {
-      if (it.kind === 'font_pack' && it.customFontName && it.customFontData) {
-        registerCustomFontFace(it.customFontName, it.customFontData);
-      }
-    });
-  }, [open, communityItems]);
-
-  const themeCooldownLeft = Math.max(0, cooldowns.lastThemeAt + THEME_COOLDOWN_MS - nowTick);
-  const fontCooldownLeft = Math.max(0, (cooldowns.lastFontPackAt || 0) + FONT_PACK_COOLDOWN_MS - nowTick);
-  const iconCooldownLeft = Math.max(0, (cooldowns.lastIconPackAt || 0) + ICON_PACK_COOLDOWN_MS - nowTick);
-  const packCooldownLeft = Math.max(0, cooldowns.lastStickerPackAt + STICKER_PACK_COOLDOWN_MS - nowTick);
-  const gameCooldownLeft = Math.max(0, cooldowns.lastGameAt + GAME_COOLDOWN_MS - nowTick);
-
   const filterList = <T extends WorkshopItem>(list: T[]): T[] => {
     if (filterMode === 'mine') {
       return list.filter((it) => !it.builtin && it.authorId === CLIENT_ID);
     }
-    if (!isOnline || filterMode === 'installed') {
+    if (filterMode === 'installed') {
       return list.filter((it) => it.builtin || downloadedIds.has(it.id) || it.authorId === CLIENT_ID);
     }
     return list;
@@ -389,17 +361,8 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
   if (!open) return null;
 
   const isEditing = Boolean(editingItem);
-  const activeCooldown = isEditing
-    ? 0
-    : tab === 'themes'
-    ? themeCooldownLeft
-    : tab === 'fonts'
-    ? fontCooldownLeft
-    : tab === 'icons'
-    ? iconCooldownLeft
-    : tab === 'stickers'
-    ? packCooldownLeft
-    : gameCooldownLeft;
+  void cooldowns;
+  void isOnline;
 
   const resetForms = () => {
     setEditingItem(null);
@@ -499,10 +462,6 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
 
   const handleSaveTheme = async () => {
     const editing = editingItem?.kind === 'theme' ? editingItem : null;
-    if (!editing && themeCooldownLeft > 0) {
-      onToast(`Espera ${formatCooldownRemaining(themeCooldownLeft)} para crear otro tema`);
-      return;
-    }
     if (!tTitle.trim()) {
       onToast('Escribe un nombre para el tema');
       return;
@@ -572,10 +531,6 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
 
   const handleSaveFontPack = () => {
     const editing = editingItem?.kind === 'font_pack' ? editingItem : null;
-    if (!editing && fontCooldownLeft > 0) {
-      onToast(`Espera ${formatCooldownRemaining(fontCooldownLeft)} para crear otra fuente`);
-      return;
-    }
     if (!fTitle.trim()) {
       onToast('Escribe un nombre para tu paquete de fuente');
       return;
@@ -624,10 +579,6 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
 
   const handleSaveIconPack = () => {
     const editing = editingItem?.kind === 'icon_pack' ? editingItem : null;
-    if (!editing && iconCooldownLeft > 0) {
-      onToast(`Espera ${formatCooldownRemaining(iconCooldownLeft)} para crear otro pack de íconos`);
-      return;
-    }
     if (!iTitle.trim()) {
       onToast('Escribe un nombre para tu pack de íconos');
       return;
@@ -708,15 +659,19 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
   };
 
   const handleAddPackStickerImg = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = Array.from(e.target.files || []).slice(0, 6 - pStickers.length);
+    const files = Array.from(e.target.files || []).slice(0, MAX_STICKERS_PER_PACK - pStickers.length);
     if (!files.length) return;
     for (const f of files) {
       try {
-        const data = await compressImageFile(f, 220, 0.7, 90000);
-        setPStickers((prev) => [
-          ...prev,
-          { id: `ps_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, data },
-        ]);
+        const data = await compressImageFile(f, 180, 0.62, 48000);
+        setPStickers((prev) =>
+          prev.length >= MAX_STICKERS_PER_PACK
+            ? prev
+            : [
+                ...prev,
+                { id: `ps_${Date.now()}_${Math.random().toString(36).slice(2, 5)}`, data },
+              ]
+        );
       } catch {
         onToast('No se pudo procesar una imagen');
       }
@@ -809,10 +764,6 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
 
   const handleSavePack = () => {
     const editing = editingItem?.kind === 'sticker_pack' ? editingItem : null;
-    if (!editing && packCooldownLeft > 0) {
-      onToast(`Espera ${formatCooldownRemaining(packCooldownLeft)} para crear otro paquete`);
-      return;
-    }
     if (!pTitle.trim() || pStickers.length === 0) {
       onToast('Ponle nombre al paquete y agrega al menos 1 sticker');
       return;
@@ -840,10 +791,6 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
 
   const handleSaveGame = () => {
     const editing = editingItem?.kind === 'game' ? editingItem : null;
-    if (!editing && gameCooldownLeft > 0) {
-      onToast(`Espera ${formatCooldownRemaining(gameCooldownLeft)} para crear otro juego`);
-      return;
-    }
     if (!gTitle.trim()) {
       onToast('Escribe un nombre para tu juego');
       return;
@@ -1047,8 +994,6 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
             >
               {showCreate
                 ? 'Cancelar'
-                : activeCooldown > 0
-                ? formatCooldownRemaining(activeCooldown)
                 : `+ Crear ${
                     tab === 'themes'
                       ? 'Tema'
@@ -1348,14 +1293,9 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
               <button
                 type="button"
                 className="btn-glass-action primary glass-interactive"
-                disabled={!isEditing && themeCooldownLeft > 0}
                 onClick={handleSaveTheme}
               >
-                {isEditing
-                  ? 'Guardar cambios y aplicar'
-                  : themeCooldownLeft > 0
-                  ? `Espera ${formatCooldownRemaining(themeCooldownLeft)}`
-                  : 'Publicar y aplicar tema'}
+                {isEditing ? 'Guardar cambios y aplicar' : 'Publicar y aplicar tema'}
               </button>
             </div>
           )}
@@ -1531,14 +1471,9 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
               <button
                 type="button"
                 className="btn-glass-action primary glass-interactive"
-                disabled={!isEditing && fontCooldownLeft > 0}
                 onClick={handleSaveFontPack}
               >
-                {isEditing
-                  ? 'Guardar cambios y aplicar'
-                  : fontCooldownLeft > 0
-                  ? `Espera ${formatCooldownRemaining(fontCooldownLeft)}`
-                  : 'Publicar y aplicar fuente'}
+                {isEditing ? 'Guardar cambios y aplicar' : 'Publicar y aplicar fuente'}
               </button>
             </div>
           )}
@@ -1714,14 +1649,9 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
               <button
                 type="button"
                 className="btn-glass-action primary glass-interactive"
-                disabled={!isEditing && iconCooldownLeft > 0}
                 onClick={handleSaveIconPack}
               >
-                {isEditing
-                  ? 'Guardar cambios y aplicar'
-                  : iconCooldownLeft > 0
-                  ? `Espera ${formatCooldownRemaining(iconCooldownLeft)}`
-                  : 'Publicar y aplicar íconos'}
+                {isEditing ? 'Guardar cambios y aplicar' : 'Publicar y aplicar íconos'}
               </button>
             </div>
           )}
@@ -1731,7 +1661,7 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
             <div className="ws-create-card wa-pane-enter">
               <div className="ws-create-head">
                 <strong>{isEditing ? `Editando: ${editingItem?.title}` : 'Nuevo pack de stickers'}</strong>
-                <span>Hasta 6 stickers con o sin audio</span>
+                <span>Hasta {MAX_STICKERS_PER_PACK} stickers con o sin audio</span>
               </div>
               <input
                 className="glass-input"
@@ -1765,7 +1695,7 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
               <button
                 type="button"
                 className="btn-glass-action glass-interactive"
-                disabled={pStickers.length >= 6}
+                disabled={pStickers.length >= MAX_STICKERS_PER_PACK}
                 onClick={() => {
                   if (packImgInputRef.current) {
                     packImgInputRef.current.value = '';
@@ -1773,7 +1703,7 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                   }
                 }}
               >
-                + Agregar imagen ({pStickers.length}/6)
+                + Agregar imagen ({pStickers.length}/{MAX_STICKERS_PER_PACK})
               </button>
 
               {pStickers.length > 0 && (
@@ -1829,14 +1759,9 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
               <button
                 type="button"
                 className="btn-glass-action primary glass-interactive"
-                disabled={!isEditing && packCooldownLeft > 0}
                 onClick={handleSavePack}
               >
-                {isEditing
-                  ? 'Guardar cambios'
-                  : packCooldownLeft > 0
-                  ? `Espera ${formatCooldownRemaining(packCooldownLeft)}`
-                  : 'Publicar paquete'}
+                {isEditing ? 'Guardar cambios' : 'Publicar paquete'}
               </button>
             </div>
           )}
@@ -1993,14 +1918,9 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
               <button
                 type="button"
                 className="btn-glass-action primary glass-interactive"
-                disabled={!isEditing && gameCooldownLeft > 0}
                 onClick={handleSaveGame}
               >
-                {isEditing
-                  ? 'Guardar cambios'
-                  : gameCooldownLeft > 0
-                  ? `Espera ${formatCooldownRemaining(gameCooldownLeft)}`
-                  : 'Publicar juego'}
+                {isEditing ? 'Guardar cambios' : 'Publicar juego'}
               </button>
             </div>
           )}
@@ -2047,7 +1967,6 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                         <button
                           type="button"
                           className="btn-glass-action primary glass-interactive"
-                          disabled={!isOnline}
                           onClick={() => onDownloadItem(t)}
                         >
                           Descargar
@@ -2128,7 +2047,6 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                         <button
                           type="button"
                           className="btn-glass-action primary glass-interactive"
-                          disabled={!isOnline}
                           onClick={() => onDownloadItem(f)}
                         >
                           Descargar
@@ -2210,7 +2128,6 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                         <button
                           type="button"
                           className="btn-glass-action primary glass-interactive"
-                          disabled={!isOnline}
                           onClick={() => onDownloadItem(p)}
                         >
                           Descargar
@@ -2258,7 +2175,7 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                       <button
                         type="button"
                         className={`btn-glass-action${installed ? '' : ' primary'} glass-interactive`}
-                        disabled={installed || !isOnline}
+                        disabled={installed}
                         onClick={() => onDownloadItem(p)}
                       >
                         {installed ? 'Instalado' : 'Descargar'}
@@ -2294,9 +2211,7 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                         <span>{g.authorName}</span>
                         <span>·</span>
                         <span>
-                          {g.template === 'duel1v1'
-                            ? 'Armas 1v1'
-                            : g.template === 'pong1v1'
+                          {g.template === 'pong1v1'
                             ? 'Pong 1v1'
                             : g.template === 'penalties1v1'
                             ? 'Penaltis 1v1'
@@ -2324,7 +2239,6 @@ export const WorkshopModal: React.FC<WorkshopModalProps> = ({
                         <button
                           type="button"
                           className="btn-glass-action primary glass-interactive"
-                          disabled={!isOnline}
                           onClick={() => onDownloadItem(g)}
                         >
                           Descargar

@@ -136,6 +136,38 @@ export function playSpinOutSound() {
 }
 
 let ringtoneTimer: number | null = null;
+let waitingToneTimer: number | null = null;
+
+/** Crisp ascending two-note chime inspired by Discord voice channel join */
+export function playDiscordJoinSound() {
+  playTone(392.0, 0.11, 0, 'triangle', 0.08);       // G4
+  playTone(587.33, 0.16, 0.085, 'sine', 0.09);      // D5
+  playTone(783.99, 0.18, 0.105, 'triangle', 0.045); // G5 shimmer
+}
+
+/** Crisp descending two-note chime inspired by Discord voice channel leave */
+export function playDiscordLeaveSound() {
+  playTone(523.25, 0.11, 0, 'triangle', 0.08);      // C5
+  playTone(349.23, 0.19, 0.09, 'sine', 0.085);      // F4
+}
+
+/** Gentle outgoing ringback tone played while waiting for the other person to join */
+export function startWaitingRingtone() {
+  stopWaitingRingtone();
+  const pulse = () => {
+    playTone(440, 0.55, 0, 'sine', 0.045);
+    playTone(480, 0.55, 0, 'sine', 0.032);
+  };
+  pulse();
+  waitingToneTimer = window.setInterval(pulse, 2600);
+}
+
+export function stopWaitingRingtone() {
+  if (waitingToneTimer !== null) {
+    window.clearInterval(waitingToneTimer);
+    waitingToneTimer = null;
+  }
+}
 
 export function startCallRingtone() {
   stopCallRingtone();
@@ -157,5 +189,7 @@ export function stopCallRingtone() {
     window.clearInterval(ringtoneTimer);
     ringtoneTimer = null;
   }
+  stopWaitingRingtone();
 }
+
 

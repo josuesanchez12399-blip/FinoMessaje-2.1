@@ -9,7 +9,7 @@ export type VideoFilterId =
   | 'vintage'
   | 'soft';
 
-export type GreenScreenBgId = 'oled' | 'studio' | 'night' | 'grid' | 'blur' | 'image';
+export type GreenScreenBgId = 'oled' | 'studio' | 'aurora' | 'night' | 'grid' | 'blur' | 'image';
 
 export interface VideoFilterPreset {
   id: VideoFilterId;
@@ -30,12 +30,13 @@ export const VIDEO_FILTER_PRESETS: VideoFilterPreset[] = [
 ];
 
 export const GREEN_SCREEN_BGS: { id: GreenScreenBgId; label: string }[] = [
-  { id: 'oled', label: 'Negro' },
+  { id: 'image', label: 'Mi foto' },
+  { id: 'aurora', label: 'Aurora' },
   { id: 'studio', label: 'Estudio' },
   { id: 'night', label: 'Noche' },
   { id: 'grid', label: 'Rejilla' },
   { id: 'blur', label: 'Blur' },
-  { id: 'image', label: 'Foto' },
+  { id: 'oled', label: 'Negro' },
 ];
 
 export interface VideoFilterOptions {
@@ -107,7 +108,9 @@ export class VideoFilterProcessor {
     if (!url || url === this.bgImageSrc) return;
     this.bgImageSrc = url;
     const img = new Image();
-    img.crossOrigin = 'anonymous';
+    if (/^https?:\/\//i.test(url)) {
+      img.crossOrigin = 'anonymous';
+    }
     img.onload = () => {
       this.bgImage = img;
       this.rebuildBackground();
@@ -129,11 +132,32 @@ export class VideoFilterProcessor {
       return;
     }
 
+    if (bg === 'aurora') {
+      const grad = ctx.createLinearGradient(0, 0, w, h);
+      grad.addColorStop(0, '#0f172a');
+      grad.addColorStop(0.38, '#312e81');
+      grad.addColorStop(0.7, '#0f766e');
+      grad.addColorStop(1, '#090b12');
+      ctx.fillStyle = grad;
+      ctx.fillRect(0, 0, w, h);
+      const glow1 = ctx.createRadialGradient(w * 0.25, h * 0.22, 8, w * 0.25, h * 0.22, w * 0.55);
+      glow1.addColorStop(0, 'rgba(88,101,242,0.52)');
+      glow1.addColorStop(1, 'rgba(88,101,242,0)');
+      ctx.fillStyle = glow1;
+      ctx.fillRect(0, 0, w, h);
+      const glow2 = ctx.createRadialGradient(w * 0.8, h * 0.72, 8, w * 0.8, h * 0.72, w * 0.52);
+      glow2.addColorStop(0, 'rgba(35,165,90,0.45)');
+      glow2.addColorStop(1, 'rgba(35,165,90,0)');
+      ctx.fillStyle = glow2;
+      ctx.fillRect(0, 0, w, h);
+      return;
+    }
+
     if (bg === 'studio') {
       const grad = ctx.createRadialGradient(w * 0.5, h * 0.36, 12, w * 0.5, h * 0.5, w * 0.72);
-      grad.addColorStop(0, '#2a2a30');
-      grad.addColorStop(0.55, '#121216');
-      grad.addColorStop(1, '#040406');
+      grad.addColorStop(0, '#323644');
+      grad.addColorStop(0.55, '#151822');
+      grad.addColorStop(1, '#06070c');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
       return;
@@ -141,17 +165,16 @@ export class VideoFilterProcessor {
 
     if (bg === 'night') {
       const grad = ctx.createLinearGradient(0, 0, 0, h);
-      grad.addColorStop(0, '#05060b');
-      grad.addColorStop(0.58, '#131622');
-      grad.addColorStop(1, '#07080d');
+      grad.addColorStop(0, '#070b18');
+      grad.addColorStop(0.58, '#172038');
+      grad.addColorStop(1, '#07080f');
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, w, h);
-      // Minimal monochrome bokeh lights
-      ctx.fillStyle = 'rgba(255,255,255,0.08)';
-      for (let i = 0; i < 14; i++) {
+      ctx.fillStyle = 'rgba(129,140,248,0.14)';
+      for (let i = 0; i < 16; i++) {
         const bx = ((i * 83) % w);
-        const by = h * 0.45 + ((i * 37) % Math.round(h * 0.45));
-        const br = 6 + (i % 5) * 4;
+        const by = h * 0.4 + ((i * 37) % Math.round(h * 0.5));
+        const br = 6 + (i % 5) * 5;
         ctx.beginPath();
         ctx.arc(bx, by, br, 0, Math.PI * 2);
         ctx.fill();

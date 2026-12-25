@@ -1,9 +1,21 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import type { CustomSticker } from '../types';
+import type { CustomSticker, StickerTextOverlay } from '../types';
 import { FinoDB } from '../services/finoDb';
-import { dataUrlToBlobUrl, getSupportedAudioMime, readFileAsDataUrl } from '../utils/media';
+import { getSupportedAudioMime, readFileAsDataUrl } from '../utils/media';
+import { playStickerSound, stopStickerSound } from '../utils/stickerAudio';
 
 type StudioShape = 'rounded' | 'circle' | 'heart' | 'full';
+
+const STICKER_FONTS: { id: string; label: string; css: string }[] = [
+  { id: 'inter', label: 'Moderna', css: '"Inter", sans-serif' },
+  { id: 'impact', label: 'Impacto', css: 'Impact, "Arial Black", sans-serif' },
+  { id: 'playfair', label: 'Elegante', css: '"Playfair Display", Georgia, serif' },
+  { id: 'space', label: 'Tech', css: '"Space Grotesk", sans-serif' },
+  { id: 'rounded', label: 'Redonda', css: '"Nunito", sans-serif' },
+  { id: 'mono', label: 'Mono', css: '"JetBrains Mono", monospace' },
+];
+
+const TEXT_COLORS = ['#ffffff', '#111113', '#facc15', '#38bdf8', '#f87171', '#4ade80'];
 
 interface StickerStudioModalProps {
   open: boolean;
@@ -11,7 +23,16 @@ interface StickerStudioModalProps {
   editSourceSrc: string;
   onClose: () => void;
   onStickerSaved: (sticker: CustomSticker) => void;
-  onSendSticker: (dataUrl: string, stickerAudio?: string, stickerAudioDuration?: number) => void;
+  onSendSticker: (
+    dataUrl: string,
+    stickerAudio?: string,
+    stickerAudioDuration?: number,
+    stickerMeta?: {
+      isVideo?: boolean;
+      muted?: boolean;
+      textOverlay?: StickerTextOverlay;
+    }
+  ) => void;
   onToast: (msg: string) => void;
 }
 
@@ -52,28 +73,45 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
   onSendSticker,
   onToast,
 }) => {
+  const [mediaMode, setMediaMode] = useState<'image' | 'video'>('image');
   const [shape, setShape] = useState<StudioShape>('rounded');
   const [removeBg, setRemoveBg] = useState(false);
   const [tolerance, setTolerance] = useState(38);
   const [outline, setOutline] = useState(true);
+
+  // Text customization (size, font, position, color)
   const [labelText, setLabelText] = useState('');
+  const [textSize, setTextSize] = useState(28);
+  const [textFont, setTextFont] = useState(STICKER_FONTS[0].css);
+  const [textColor, setTextColor] = useState('#ffffff');
+  const [textX, setTextX] = useState(50);
+  const [textY, setTextY] = useState(84);
+
   const [hasImage, setHasImage] = useState(false);
+  const [videoDataUrl, setVideoDataUrl] = useState('');
+  const [videoKeepSound, setVideoKeepSound] = useState(true);
+  const [videoTargetFps] = useState<120>(120);
+
   const [stickerAudio, setStickerAudio] = useState('');
   const [stickerAudioDur, setStickerAudioDur] = useState(0);
   const [isRecording, setIsRecording] = useState(false);
 
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const draggingTextRef = useRef(false);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const videoInputRef = useRef<HTMLInputElement | null>(null);
   const audioFileRef = useRef<HTMLInputElement | null>(null);
   const sourceImgRef = useRef<HTMLImageElement | null>(null);
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
   const recStreamRef = useRef<MediaStream | null>(null);
   const recChunksRef = useRef<Blob[]>([]);
   const recStartedAtRef = useRef(0);
   const recTimeoutRef = useRef<number | null>(null);
-  const previewAudioRef = useRef<HTMLAudioElement | null>(null);
 
   const drawPreview = useCallback(() => {
+    if (mediaMode === 'video') return;
     const canvas = canvasRef.current;
     if (!canvas) return;
     const S = 256;
@@ -83,10 +121,10 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
 
     const img = sourceImgRef.current;
     if (!img) {
-      ctx.fillStyle = 'rgba(255,255,255,0.12)';
-      ctx.font = '600 16px sans-serif';
+      ctx.fillStyle = 'rgba(255,255,255,0.28)';
+      ctx.font = '600 14px Inter, sans-serif';
       ctx.textAlign = 'center';
-      ctx.fillText('Elige una foto arriba', S / 2, S / 2);
+      ctx.fillText('Elige una foto o video', S / 2, S / 2);
       return;
     }
 
@@ -132,18 +170,9 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
       ctx.shadowColor = '#ffffff';
       ctx.shadowBlur = 0;
       const offsets: [number, number][] = [
-        [-4, 0],
-        [4, 0],
-        [0, -4],
-        [0, 4],
-        [-3, -3],
-        [3, -3],
-        [-3, 3],
-        [3, 3],
+        [-4, 0], [4, 0], [0, -4], [0, 4], [-3, -3], [3, -3], [-3, 3], [3, 3],
       ];
-      offsets.forEach(([ox, oy]) => {
-        ctx.drawImage(off, ox, oy);
-      });
+      offsets.forEach(([ox, oy]) => ctx.drawImage(off, ox, oy));
       ctx.globalCompositeOperation = 'source-in';
       ctx.fillStyle = '#ffffff';
       ctx.fillRect(0, 0, S, S);
@@ -153,20 +182,27 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
 
     const trimmed = labelText.trim();
     if (trimmed) {
-      ctx.font = '700 28px sans-serif';
+      const px = (textX / 100) * S;
+      const py = (textY / 100) * S;
+      ctx.save();
+      ctx.font = `800 ${textSize}px ${textFont}`;
       ctx.textAlign = 'center';
-      ctx.lineWidth = 6;
-      ctx.strokeStyle = '#111113';
-      ctx.strokeText(trimmed, S / 2, S - 24);
-      ctx.fillStyle = '#ffffff';
-      ctx.fillText(trimmed, S / 2, S - 24);
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = Math.max(3, Math.round(textSize * 0.22));
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = textColor === '#111113' ? '#ffffff' : '#111113';
+      ctx.strokeText(trimmed, px, py);
+      ctx.fillStyle = textColor;
+      ctx.fillText(trimmed, px, py);
+      ctx.restore();
     }
-  }, [shape, removeBg, tolerance, outline, labelText]);
+  }, [mediaMode, shape, removeBg, tolerance, outline, labelText, textSize, textFont, textColor, textX, textY]);
 
   useEffect(() => {
     if (open) {
       drawPreview();
     } else {
+      stopStickerSound();
       if (recorderRef.current && recorderRef.current.state !== 'inactive') {
         try {
           recorderRef.current.stop();
@@ -184,6 +220,8 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
 
   useEffect(() => {
     if (!open || !editSourceSrc) return;
+    setMediaMode('image');
+    setVideoDataUrl('');
     const img = new Image();
     img.onload = () => {
       sourceImgRef.current = img;
@@ -196,6 +234,8 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    setMediaMode('image');
+    setVideoDataUrl('');
     const url = URL.createObjectURL(file);
     const img = new Image();
     img.onload = () => {
@@ -209,6 +249,37 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
       onToast('No se pudo cargar la foto');
     };
     img.src = url;
+  };
+
+  const handleVideoChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith('video/')) {
+      onToast('Selecciona un archivo de video válido');
+      return;
+    }
+    if (file.size > 4_800_000) {
+      onToast('Usa un clip corto menor a 4.8 MB para que se envíe fluido');
+      return;
+    }
+    try {
+      const dataUrl = await readFileAsDataUrl(file);
+      setMediaMode('video');
+      setVideoDataUrl(dataUrl);
+      setHasImage(false);
+      onToast(`Video sticker listo (modo ultra fluido ${videoTargetFps} FPS)`);
+    } catch {
+      onToast('No se pudo cargar el video');
+    }
+  };
+
+  const updateTextPosFromPointer = (clientX: number, clientY: number) => {
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (!rect || !rect.width || !rect.height) return;
+    const x = Math.max(10, Math.min(90, Math.round(((clientX - rect.left) / rect.width) * 100)));
+    const y = Math.max(10, Math.min(92, Math.round(((clientY - rect.top) / rect.height) * 100)));
+    setTextX(x);
+    setTextY(y);
   };
 
   const stopSoundRecording = () => {
@@ -303,29 +374,52 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
     }
   };
 
-  const playPreviewSound = () => {
+  const playPreviewSound = async () => {
     if (!stickerAudio) return;
-    try {
-      if (previewAudioRef.current) {
-        previewAudioRef.current.pause();
-      }
-      const a = new Audio(dataUrlToBlobUrl(stickerAudio));
-      previewAudioRef.current = a;
-      a.play().catch(() => {});
-    } catch {
-      // ignore
-    }
+    const ok = await playStickerSound(stickerAudio);
+    if (!ok) onToast('No se pudo reproducir el sonido');
   };
 
   const exportCurrentSticker = async (): Promise<CustomSticker | null> => {
+    const overlay: StickerTextOverlay | undefined = labelText.trim()
+      ? {
+          text: labelText.trim(),
+          font: textFont,
+          size: textSize,
+          x: textX,
+          y: textY,
+          color: textColor,
+        }
+      : undefined;
+
+    if (mediaMode === 'video') {
+      if (!videoDataUrl) {
+        onToast('Elige un video primero');
+        return null;
+      }
+      const obj: CustomSticker = {
+        id: `stv_${Date.now()}`,
+        data: videoDataUrl,
+        isVideo: true,
+        muted: !videoKeepSound,
+        textOverlay: overlay,
+        audio: stickerAudio || undefined,
+        audioDuration: stickerAudio ? stickerAudioDur || 2 : undefined,
+        ts: Date.now(),
+      };
+      await FinoDB.saveSticker(obj);
+      onStickerSaved(obj);
+      return obj;
+    }
+
     if (!sourceImgRef.current || !hasImage) {
-      onToast('Elige una foto primero');
+      onToast('Elige una foto o un video primero');
       return null;
     }
     drawPreview();
     const canvas = canvasRef.current;
     if (!canvas) return null;
-    const data = canvas.toDataURL('image/webp', liteMedia ? 0.65 : 0.8);
+    const data = canvas.toDataURL('image/webp', liteMedia ? 0.65 : 0.82);
     const obj: CustomSticker = {
       id: `st_${Date.now()}`,
       data,
@@ -337,6 +431,9 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
     onStickerSaved(obj);
     return obj;
   };
+
+  const shapeRadiusStyle: React.CSSProperties['borderRadius'] =
+    shape === 'circle' ? '50%' : shape === 'rounded' ? '28px' : '8px';
 
   return (
     <div
@@ -364,14 +461,73 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
           </button>
         </div>
 
-        <div className="sticker-canvas-wrap">
-          <canvas
-            ref={canvasRef}
-            width={256}
-            height={256}
-            className="sticker-preview-canvas"
-          />
-          {stickerAudio && <span className="sticker-sound-pill">🔊 Con audio</span>}
+        {/* Interactive Preview Stage (supports drag-to-position text!) */}
+        <div
+          ref={stageRef}
+          className="sticker-canvas-wrap sticker-drag-stage"
+          onPointerDown={(e) => {
+            if (!labelText.trim()) return;
+            draggingTextRef.current = true;
+            updateTextPosFromPointer(e.clientX, e.clientY);
+          }}
+          onPointerMove={(e) => {
+            if (!draggingTextRef.current) return;
+            updateTextPosFromPointer(e.clientX, e.clientY);
+          }}
+          onPointerUp={() => { draggingTextRef.current = false; }}
+          onPointerLeave={() => { draggingTextRef.current = false; }}
+        >
+          {mediaMode === 'video' && videoDataUrl ? (
+            <div
+              className="sticker-video-preview-box"
+              style={{
+                borderRadius: shapeRadiusStyle,
+                border: outline ? '4px solid #ffffff' : '1px solid rgba(255,255,255,0.2)',
+              }}
+            >
+              <video
+                ref={previewVideoRef}
+                src={videoDataUrl}
+                autoPlay
+                loop
+                playsInline
+                muted={!videoKeepSound}
+                className="sticker-video-preview"
+              />
+              {labelText.trim() && (
+                <span
+                  className="sticker-live-overlay-text"
+                  style={{
+                    left: `${textX}%`,
+                    top: `${textY}%`,
+                    fontFamily: textFont,
+                    fontSize: `${Math.round(textSize * 0.85)}px`,
+                    color: textColor,
+                    WebkitTextStroke: textColor === '#111113' ? '1.5px #fff' : '1.5px #111',
+                  }}
+                >
+                  {labelText}
+                </span>
+              )}
+            </div>
+          ) : (
+            <canvas
+              ref={canvasRef}
+              width={256}
+              height={256}
+              className="sticker-preview-canvas"
+            />
+          )}
+
+          {mediaMode === 'video' && (
+            <span className="sticker-fps-badge">⚡ 120 FPS</span>
+          )}
+          {(stickerAudio || (mediaMode === 'video' && videoKeepSound)) && (
+            <span className="sticker-sound-pill">🔊 Con sonido</span>
+          )}
+          {labelText.trim() && (
+            <span className="sticker-drag-hint">Arrastra para mover el texto</span>
+          )}
         </div>
 
         <input
@@ -382,16 +538,24 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
           onChange={handleFileChange}
         />
         <input
+          ref={videoInputRef}
+          type="file"
+          accept="video/*"
+          className="hidden"
+          onChange={handleVideoChange}
+        />
+        <input
           ref={audioFileRef}
           type="file"
           accept="audio/*"
           className="hidden"
           onChange={handleAudioFile}
         />
+
         <div className="offline-btn-row">
           <button
             type="button"
-            className="btn-glass-action primary glass-interactive"
+            className={`btn-glass-action${mediaMode === 'image' ? ' primary' : ''} glass-interactive`}
             onClick={() => {
               if (fileInputRef.current) {
                 fileInputRef.current.value = '';
@@ -403,16 +567,68 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
           </button>
           <button
             type="button"
-            className="btn-glass-action glass-interactive"
-            onClick={() => setRemoveBg((v) => !v)}
+            className={`btn-glass-action${mediaMode === 'video' ? ' primary' : ''} glass-interactive`}
+            onClick={() => {
+              if (videoInputRef.current) {
+                videoInputRef.current.value = '';
+                videoInputRef.current.click();
+              }
+            }}
           >
-            Quitar Fondo: {removeBg ? 'On' : 'Off'}
+            Elegir Video 120 FPS
           </button>
         </div>
 
         <div className="section-card">
+          {mediaMode === 'video' && (
+            <div className="setting-row">
+              <div className="setting-row-text">
+                <h4>Mantener sonido original del video</h4>
+                <p>Si lo apagas, el video sticker se enviará en silencio.</p>
+              </div>
+              <button
+                type="button"
+                className={`switch-pill${videoKeepSound ? ' on' : ''}`}
+                aria-label="Mantener sonido del video"
+                onClick={() => setVideoKeepSound((v) => !v)}
+              />
+            </div>
+          )}
+
+          {mediaMode === 'image' && (
+            <>
+              <div className="setting-row">
+                <div className="setting-row-text">
+                  <h4>Quitar fondo automático</h4>
+                </div>
+                <button
+                  type="button"
+                  className={`switch-pill${removeBg ? ' on' : ''}`}
+                  aria-label="Quitar fondo"
+                  onClick={() => setRemoveBg((v) => !v)}
+                />
+              </div>
+              {removeBg && (
+                <div className="field-group">
+                  <label className="field-label" htmlFor="stickerToleranceRange">
+                    Tolerancia borrado ({tolerance})
+                  </label>
+                  <input
+                    id="stickerToleranceRange"
+                    type="range"
+                    min={10}
+                    max={95}
+                    value={tolerance}
+                    style={{ width: '100%' }}
+                    onChange={(e) => setTolerance(Number(e.target.value))}
+                  />
+                </div>
+              )}
+            </>
+          )}
+
           <div className="field-group">
-            <span className="field-label">Audio del Sticker (Opcional · máx 6s)</span>
+            <span className="field-label">Audio extra del Sticker (Opcional · máx 6s)</span>
             <div className="chip-row">
               <button
                 type="button"
@@ -442,6 +658,7 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
                     type="button"
                     className="mini-chip danger"
                     onClick={() => {
+                      stopStickerSound();
                       setStickerAudio('');
                       setStickerAudioDur(0);
                     }}
@@ -454,7 +671,7 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
           </div>
 
           <div className="field-group">
-            <span className="field-label">Forma del Sticker</span>
+            <span className="field-label">Forma y borde</span>
             <div className="chip-row">
               {(
                 [
@@ -473,52 +690,102 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
                   {label}
                 </button>
               ))}
+              <button
+                type="button"
+                className={`mini-chip${outline ? ' active' : ''}`}
+                onClick={() => setOutline((v) => !v)}
+              >
+                Borde: {outline ? 'Sí' : 'No'}
+              </button>
             </div>
           </div>
 
-          {removeBg && (
-            <div className="field-group">
-              <label className="field-label" htmlFor="stickerToleranceRange">
-                Tolerancia borrado de fondo
-              </label>
-              <input
-                id="stickerToleranceRange"
-                type="range"
-                min={10}
-                max={95}
-                value={tolerance}
-                style={{ width: '100%' }}
-                onChange={(e) => setTolerance(Number(e.target.value))}
-              />
-            </div>
-          )}
-
-          <div className="setting-row">
-            <div className="setting-row-text">
-              <h4>Borde blanco tipo WhatsApp</h4>
-            </div>
-            <button
-              type="button"
-              className={`switch-pill${outline ? ' on' : ''}`}
-              aria-label="Borde de sticker"
-              onClick={() => setOutline((v) => !v)}
-            />
-          </div>
-
+          {/* Text customization controls */}
           <div className="field-group">
             <label className="field-label" htmlFor="stickerTextInput">
-              Texto opcional
+              Texto del sticker (tamaño, fuente y posición)
             </label>
             <input
               id="stickerTextInput"
               className="glass-input"
               type="text"
-              maxLength={20}
+              maxLength={40}
               placeholder="Ej. ¡Hola!"
               value={labelText}
               onChange={(e) => setLabelText(e.target.value)}
             />
           </div>
+
+          {labelText.trim() && (
+            <>
+              <div className="field-group">
+                <span className="field-label">Fuente de las letras</span>
+                <div className="chip-row">
+                  {STICKER_FONTS.map((f) => (
+                    <button
+                      key={f.id}
+                      type="button"
+                      className={`mini-chip${textFont === f.css ? ' active' : ''}`}
+                      style={{ fontFamily: f.css }}
+                      onClick={() => setTextFont(f.css)}
+                    >
+                      {f.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="field-group">
+                <span className="field-label">Color</span>
+                <div className="chip-row">
+                  {TEXT_COLORS.map((c) => (
+                    <button
+                      key={c}
+                      type="button"
+                      className={`sticker-color-dot${textColor === c ? ' active' : ''}`}
+                      style={{ background: c }}
+                      aria-label={`Color ${c}`}
+                      onClick={() => setTextColor(c)}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="field-group">
+                <label className="field-label" htmlFor="stickerTextSize">
+                  Tamaño ({textSize}px)
+                </label>
+                <input
+                  id="stickerTextSize"
+                  type="range"
+                  min={14}
+                  max={68}
+                  value={textSize}
+                  style={{ width: '100%' }}
+                  onChange={(e) => setTextSize(Number(e.target.value))}
+                />
+              </div>
+
+              <div className="field-group">
+                <span className="field-label">Posición (arrastra arriba o ajusta)</span>
+                <div className="chip-row" style={{ marginBottom: 6 }}>
+                  <button type="button" className="mini-chip" onClick={() => { setTextX(50); setTextY(18); }}>Arriba</button>
+                  <button type="button" className="mini-chip" onClick={() => { setTextX(50); setTextY(50); }}>Centro</button>
+                  <button type="button" className="mini-chip" onClick={() => { setTextX(50); setTextY(84); }}>Abajo</button>
+                </div>
+                <div className="sticker-pos-sliders">
+                  <label>
+                    <span>X: {textX}%</span>
+                    <input type="range" min={10} max={90} value={textX} onChange={(e) => setTextX(Number(e.target.value))} />
+                  </label>
+                  <label>
+                    <span>Y: {textY}%</span>
+                    <input type="range" min={10} max={92} value={textY} onChange={(e) => setTextY(Number(e.target.value))} />
+                  </label>
+                </div>
+              </div>
+            </>
+          )}
         </div>
 
         <div className="offline-btn-row">
@@ -531,7 +798,13 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
                 setStickerAudio('');
                 setStickerAudioDur(0);
                 onClose();
-                onToast(obj.audio ? 'Sticker sonoro guardado' : 'Sticker guardado en tu pack');
+                onToast(
+                  obj.isVideo
+                    ? 'Video sticker 120 FPS guardado'
+                    : obj.audio
+                      ? 'Sticker sonoro guardado'
+                      : 'Sticker guardado en tu pack'
+                );
               }
             }}
           >
@@ -546,7 +819,11 @@ export const StickerStudioModal: React.FC<StickerStudioModalProps> = ({
                 setStickerAudio('');
                 setStickerAudioDur(0);
                 onClose();
-                onSendSticker(obj.data, obj.audio, obj.audioDuration);
+                onSendSticker(obj.data, obj.audio, obj.audioDuration, {
+                  isVideo: obj.isVideo,
+                  muted: obj.muted,
+                  textOverlay: obj.textOverlay,
+                });
               }
             }}
           >

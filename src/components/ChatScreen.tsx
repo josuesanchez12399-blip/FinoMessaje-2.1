@@ -9,6 +9,7 @@ import type {
   PinnedMsgInfo,
   ProfileData,
   ReplyInfo,
+  StickerTextOverlay,
   TransportMode,
 } from '../types';
 import {
@@ -22,6 +23,7 @@ import {
   readFileAsDataUrl,
 } from '../utils/media';
 import { playGiftUnwrapSound } from '../utils/gameAudio';
+import { isVideoStickerSrc, playStickerSound } from '../utils/stickerAudio';
 import { MiniAvatar } from './Avatar';
 import { VerifiedBadge } from './VerifiedBadge';
 import { getMiniGameTitle } from './MiniGamesModal';
@@ -67,7 +69,16 @@ interface ChatScreenProps {
   onOpenStickerActions: (msg: ChatMessage) => void;
   onOpenStickerStudio: () => void;
   onDeleteSticker: (id: string) => void;
-  onSendSticker: (src: string, stickerAudio?: string, stickerAudioDuration?: number) => void;
+  onSendSticker: (
+    src: string,
+    stickerAudio?: string,
+    stickerAudioDuration?: number,
+    stickerMeta?: {
+      isVideo?: boolean;
+      muted?: boolean;
+      textOverlay?: StickerTextOverlay;
+    }
+  ) => void;
   onSendMessage: (payload: {
     text?: string;
     image?: string;
@@ -77,6 +88,9 @@ interface ChatScreenProps {
     sticker?: string;
     stickerAudio?: string;
     stickerAudioDuration?: number;
+    stickerIsVideo?: boolean;
+    stickerMuted?: boolean;
+    stickerTextOverlay?: StickerTextOverlay;
     audio?: string;
     audioDuration?: number;
     gift?: GiftBoxPayload | null;
@@ -1121,34 +1135,57 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                       No tienes stickers aún. Crea uno (incluso con sonido) o descarga paquetes en la Workshop.
                     </div>
                   ) : (
-                    allTrayStickers.map((st) => (
-                      <div
-                        key={st.id}
-                        className="sticker-cell glass-interactive"
-                        onClick={() => {
-                          onSendSticker(st.data, st.audio, st.audioDuration);
-                          setStickerTrayOpen(false);
-                        }}
-                      >
-                        <img src={st.data} alt="Sticker" loading="lazy" />
-                        {st.audio && (
-                          <span className="sticker-audio-badge" title="Sticker con audio">
-                            🔊
-                          </span>
-                        )}
-                        <button
-                          type="button"
-                          className="sticker-del-badge"
-                          aria-label="Eliminar sticker"
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            onDeleteSticker(st.id);
+                    allTrayStickers.map((st) => {
+                      const isVid = Boolean(st.isVideo) || isVideoStickerSrc(st.data);
+                      return (
+                        <div
+                          key={st.id}
+                          className="sticker-cell glass-interactive"
+                          onClick={() => {
+                            onSendSticker(st.data, st.audio, st.audioDuration, {
+                              isVideo: isVid,
+                              muted: st.muted,
+                              textOverlay: st.textOverlay,
+                            });
+                            setStickerTrayOpen(false);
                           }}
                         >
-                          ×
-                        </button>
-                      </div>
-                    ))
+                          {isVid ? (
+                            <video
+                              src={st.data}
+                              autoPlay
+                              loop
+                              muted
+                              playsInline
+                              className="sticker-tray-video"
+                            />
+                          ) : (
+                            <img src={st.data} alt="Sticker" loading="lazy" />
+                          )}
+                          {(st.audio || (isVid && !st.muted)) && (
+                            <span className="sticker-audio-badge" title="Sticker con sonido">
+                              🔊
+                            </span>
+                          )}
+                          {isVid && (
+                            <span className="sticker-video-badge" title="Video sticker 120 FPS">
+                              ▶
+                            </span>
+                          )}
+                          <button
+                            type="button"
+                            className="sticker-del-badge"
+                            aria-label="Eliminar sticker"
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              onDeleteSticker(st.id);
+                            }}
+                          >
+                            ×
+                          </button>
+                        </div>
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -1628,60 +1665,102 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
                   />
                 )}
 
-                {msg.sticker && (
-                  <div className="msg-sticker-wrap">
-                    <img
-                      className="msg-sticker-img"
-                      src={msg.sticker}
-                      alt={msg.stickerAudio ? 'Sticker sonoro' : 'Sticker'}
-                      decoding="async"
-                      onClick={() => {
-                        if (touchState.current.suppressTap) return;
-                        if (msg.stickerAudio) {
-                          try {
-                            const audio = new Audio(dataUrlToBlobUrl(msg.stickerAudio));
-                            audio.play().catch(() => {});
-                          } catch {
-                            // ignore
-                          }
-                        } else {
-                          onOpenSticker(msg);
-                        }
-                      }}
-                    />
-                    {msg.stickerAudio && (
-                      <button
-                        type="button"
-                        className="msg-sticker-sound-btn"
-                        aria-label="Reproducir sonido del sticker"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          try {
-                            const audio = new Audio(dataUrlToBlobUrl(msg.stickerAudio!));
-                            audio.play().catch(() => {});
-                          } catch {
-                            // ignore
-                          }
-                        }}
-                      >
-                        🔊 {msg.stickerAudioDuration ? `${msg.stickerAudioDuration}s` : ''}
-                      </button>
-                    )}
-                    {msg.stickerAudio && (
-                      <button
-                        type="button"
-                        className="msg-sticker-info-btn"
-                        aria-label="Opciones del sticker"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          onOpenSticker(msg);
-                        }}
-                      >
-                        +
-                      </button>
-                    )}
-                  </div>
-                )}
+                {msg.sticker && (() => {
+                  const isVid = Boolean(msg.stickerIsVideo) || isVideoStickerSrc(msg.sticker);
+                  const ov = msg.stickerTextOverlay;
+                  return (
+                    <div className="msg-sticker-wrap">
+                      {isVid ? (
+                        <video
+                          className="msg-sticker-img msg-sticker-video"
+                          src={msg.sticker}
+                          autoPlay
+                          loop
+                          playsInline
+                          muted={Boolean(msg.stickerMuted)}
+                          onClick={(e) => {
+                            if (touchState.current.suppressTap) return;
+                            const v = e.currentTarget;
+                            if (!msg.stickerMuted) {
+                              v.muted = !v.muted;
+                              v.play().catch(() => {});
+                            } else if (msg.stickerAudio) {
+                              void playStickerSound(msg.stickerAudio);
+                            } else {
+                              onOpenSticker(msg);
+                            }
+                          }}
+                        />
+                      ) : (
+                        <img
+                          className="msg-sticker-img"
+                          src={msg.sticker}
+                          alt={msg.stickerAudio ? 'Sticker sonoro' : 'Sticker'}
+                          decoding="async"
+                          onClick={() => {
+                            if (touchState.current.suppressTap) return;
+                            if (msg.stickerAudio) {
+                              void playStickerSound(msg.stickerAudio);
+                            } else {
+                              onOpenSticker(msg);
+                            }
+                          }}
+                        />
+                      )}
+                      {ov?.text && (
+                        <span
+                          className="msg-sticker-overlay-text"
+                          style={{
+                            left: `${ov.x}%`,
+                            top: `${ov.y}%`,
+                            fontFamily: ov.font,
+                            fontSize: `${Math.max(11, Math.round(ov.size * 0.62))}px`,
+                            color: ov.color,
+                            WebkitTextStroke: ov.color === '#111113' ? '1px #fff' : '1px #111',
+                          }}
+                        >
+                          {ov.text}
+                        </span>
+                      )}
+                      {(msg.stickerAudio || (isVid && !msg.stickerMuted)) && (
+                        <button
+                          type="button"
+                          className="msg-sticker-sound-btn"
+                          aria-label="Reproducir sonido del sticker"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (msg.stickerAudio) {
+                              void playStickerSound(msg.stickerAudio);
+                            } else {
+                              const parent = e.currentTarget.parentElement;
+                              const v = parent?.querySelector('video');
+                              if (v) {
+                                v.currentTime = 0;
+                                v.muted = false;
+                                v.play().catch(() => {});
+                              }
+                            }
+                          }}
+                        >
+                          🔊 {msg.stickerAudioDuration ? `${msg.stickerAudioDuration}s` : ''}
+                        </button>
+                      )}
+                      {(msg.stickerAudio || isVid) && (
+                        <button
+                          type="button"
+                          className="msg-sticker-info-btn"
+                          aria-label="Opciones del sticker"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onOpenSticker(msg);
+                          }}
+                        >
+                          +
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
 
                 {msg.viewOnce ? (
                   msg.viewOnceOpened || (!isMine && !msg.image) ? (

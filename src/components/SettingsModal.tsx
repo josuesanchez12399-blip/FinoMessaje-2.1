@@ -5,7 +5,10 @@ import type {
   CallWallpaperMode,
   ChatWallpaperMode,
   TransportMode,
+  WorkshopFontId,
 } from '../types';
+import { APP_VERSION } from '../config/version';
+import { WORKSHOP_FONT_LABELS, WORKSHOP_FONT_STACKS } from '../utils/workshopDefaults';
 import { FinoDB } from '../services/finoDb';
 import {
   type AppPermissionsState,
@@ -18,6 +21,7 @@ import {
   requestMediaPermission,
   requestMicAndCameraPermission,
   requestMicPermission,
+  requestNotificationPermission,
   type SinglePermStatus,
 } from '../services/permissions';
 import { compressImageFile } from '../utils/media';
@@ -43,6 +47,8 @@ interface SettingsModalProps {
   onOpenCredits: () => void;
   onOpenPermissions?: () => void;
   onDeleteAccount?: () => void;
+  onCheckForUpdates?: () => void;
+  updateChecking?: boolean;
   onToast: (msg: string) => void;
 }
 
@@ -76,15 +82,38 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   onOpenCredits,
   onOpenPermissions,
   onDeleteAccount,
+  onCheckForUpdates,
+  updateChecking = false,
   onToast,
 }) => {
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(
+    () => typeof document !== 'undefined' && Boolean(document.fullscreenElement)
+  );
   const [permState, setPermState] = useState<AppPermissionsState>({
     camera: 'default',
     microphone: 'default',
     media: 'default',
+    notifications: 'default',
   });
   const [permBusy, setPermBusy] = useState(false);
+
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  const handleToggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().then(() => onToast('Pantalla completa desactivada')).catch(() => {});
+    } else {
+      document.documentElement
+        .requestFullscreen?.()
+        .then(() => onToast('Pantalla completa activada'))
+        .catch(() => onToast('Tu navegador no permite pantalla completa aquí'));
+    }
+  };
   const wallpaperFileRef = useRef<HTMLInputElement | null>(null);
   const callWpFileRef = useRef<HTMLInputElement | null>(null);
   const menuWpFileRef = useRef<HTMLInputElement | null>(null);
@@ -130,6 +159,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (key === 'camera') res = await requestCameraPermission();
       else if (key === 'microphone') res = await requestMicPermission();
       else if (key === 'media') res = await requestMediaPermission();
+      else if (key === 'notifications') res = await requestNotificationPermission();
 
       const latest = await queryPermissionsStatus().catch(() => ({ ...permState, [key]: res }));
       setPermState({ ...latest, [key]: res });
@@ -146,11 +176,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       const nativeAll = await requestAllNativePermissions();
       let next: AppPermissionsState;
       if (nativeAll) {
-        next = nativeAll;
+        const notifications =
+          nativeAll.notifications === 'granted'
+            ? 'granted'
+            : await requestNotificationPermission();
+        next = { ...nativeAll, notifications };
       } else {
         const { camera, microphone } = await requestMicAndCameraPermission();
         const media = await requestMediaPermission();
-        next = { camera, microphone, media };
+        const notifications = await requestNotificationPermission();
+        next = { camera, microphone, media, notifications };
       }
       setPermState(next);
       const counts = countGrantedPermissions(next);
@@ -356,6 +391,56 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Claro
               </button>
             </div>
+          </div>
+        </div>
+
+        {/* Fullscreen Mode */}
+        <div className="section-card">
+          <div className="setting-row">
+            <div className="setting-row-text">
+              <h4>Pantalla completa</h4>
+              <p>Oculta la barra del navegador para disfrutar la app y los juegos en grande.</p>
+            </div>
+            <button
+              type="button"
+              className={`mini-chip${isFullscreen ? ' active' : ''}`}
+              onClick={handleToggleFullscreen}
+            >
+              {isFullscreen ? 'Salir ⤢' : 'Activar ⛶'}
+            </button>
+          </div>
+        </div>
+
+        {/* Title Font Selector */}
+        <div className="section-card">
+          <div className="setting-row-text" style={{ marginBottom: 8 }}>
+            <h4>Fuente de los títulos</h4>
+            <p>Personaliza la tipografía de encabezados y títulos de forma independiente.</p>
+          </div>
+          <div className="chip-row">
+            <button
+              type="button"
+              className={`mini-chip${!settings.titleFont ? ' active' : ''}`}
+              onClick={() => onUpdateSettings({ titleFont: '' }, 'Fuente de títulos: Predeterminada')}
+            >
+              Auto
+            </button>
+            {(Object.keys(WORKSHOP_FONT_LABELS) as WorkshopFontId[]).map((fid) => (
+              <button
+                key={fid}
+                type="button"
+                className={`mini-chip${settings.titleFont === fid ? ' active' : ''}`}
+                style={{ fontFamily: WORKSHOP_FONT_STACKS[fid] }}
+                onClick={() =>
+                  onUpdateSettings(
+                    { titleFont: fid },
+                    `Fuente de títulos: ${WORKSHOP_FONT_LABELS[fid].split(' ')[0]}`
+                  )
+                }
+              >
+                {WORKSHOP_FONT_LABELS[fid].split(' ')[0]}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -953,6 +1038,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   label: 'Archivos multimedia',
                   desc: 'Acceso a fotos y videos para enviar en chats y perfil.',
                 },
+                {
+                  key: 'notifications',
+                  label: 'Notificaciones',
+                  desc: 'Avisos en la barra para mensajes, llamadas, videollamadas y juegos.',
+                },
               ] as { key: keyof AppPermissionsState; label: string; desc: string }[]
             ).map((item) => {
               const st = permState[item.key];
@@ -1012,6 +1102,24 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 Pantalla completa
               </button>
             )}
+          </div>
+        </div>
+
+        {/* In-App GitHub Updates */}
+        <div className="section-card">
+          <div className="setting-row">
+            <div className="setting-row-text">
+              <h4>Actualizaciones (v{APP_VERSION})</h4>
+              <p>Busca nuevas versiones en segundo plano al iniciar la app y solo avisa si hay una disponible.</p>
+            </div>
+            <button
+              type="button"
+              disabled={updateChecking || !onCheckForUpdates}
+              className="mini-chip active"
+              onClick={() => onCheckForUpdates?.()}
+            >
+              {updateChecking ? 'Buscando…' : 'Buscar'}
+            </button>
           </div>
         </div>
 

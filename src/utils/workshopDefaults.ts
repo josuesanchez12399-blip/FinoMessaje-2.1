@@ -7,11 +7,12 @@ import type {
   WorkshopThemeItem,
 } from '../types';
 
-export const THEME_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes
-export const FONT_PACK_COOLDOWN_MS = 5 * 60 * 1000; // 5 minutes
-export const ICON_PACK_COOLDOWN_MS = 10 * 60 * 1000; // 10 minutes
-export const STICKER_PACK_COOLDOWN_MS = 2 * 60 * 60 * 1000; // 2 hours
-export const GAME_COOLDOWN_MS = 2 * 60 * 60 * 1000; // 2 hours
+export const THEME_COOLDOWN_MS = 0;
+export const FONT_PACK_COOLDOWN_MS = 0;
+export const ICON_PACK_COOLDOWN_MS = 0;
+export const STICKER_PACK_COOLDOWN_MS = 0;
+export const GAME_COOLDOWN_MS = 0;
+export const MAX_STICKERS_PER_PACK = 30;
 
 export const WORKSHOP_FONT_STACKS: Record<WorkshopFontId, string> = {
   inter: "'Inter', -apple-system, BlinkMacSystemFont, sans-serif",
@@ -347,6 +348,18 @@ export function applyWorkshopFontPackToDocument(
   root.style.setProperty('--ws-letter-spacing', `${spacing}em`);
   root.style.setProperty('--ws-font-weight-body', weight);
   body.setAttribute('data-ws-fontpack', pack.id);
+}
+
+export function applyTitleFontToDocument(titleFont?: WorkshopFontId | '') {
+  const root = document.documentElement;
+  if (!titleFont || !WORKSHOP_FONT_STACKS[titleFont]) {
+    root.style.removeProperty('--font-title-override');
+    return;
+  }
+  const stack = WORKSHOP_FONT_STACKS[titleFont];
+  root.style.setProperty('--font-title-override', stack);
+  root.style.setProperty('--font-brand', stack);
+  root.style.setProperty('--font-serif', stack);
 }
 
 export const BUILTIN_WORKSHOP_FONT_PACKS: WorkshopFontPackItem[] = [
@@ -753,18 +766,6 @@ export const BUILTIN_WORKSHOP_GAMES: WorkshopGameItem[] = [
       { word: 'MUSICA', hint: 'Suena en tus audífonos o de fondo en la app' },
       { word: 'CRISTAL', hint: 'Transparente, brillante y con efecto blur' },
     ],
-  },
-  {
-    id: 'ws_game_duel_1v1',
-    kind: 'game',
-    title: 'Armas 1v1 Arena',
-    description: 'Duelo táctico con Pistola Láser, Escopeta Plasma y Francotirador. ¡2P local o vs Bot!',
-    authorId: 'finomessage_team',
-    authorName: 'FinoMessage',
-    createdAt: 1700000015000,
-    builtin: true,
-    players: '1v1',
-    template: 'duel1v1',
   },
   {
     id: 'ws_game_pong_1v1',

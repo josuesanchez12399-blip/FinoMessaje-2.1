@@ -65,7 +65,7 @@ function releaseNativeLandscape() {
 
 export function useLandscapeLock(enabled: boolean) {
   const [portrait, setPortrait] = useState<boolean>(() => isMobilePortrait());
-  const [rotateEnabled, setRotateEnabled] = useState<boolean>(true);
+  const [rotateEnabled, setRotateEnabled] = useState<boolean>(false);
 
   useEffect(() => {
     const handleResize = () => setPortrait(isMobilePortrait());
@@ -81,8 +81,13 @@ export function useLandscapeLock(enabled: boolean) {
     if (!enabled) return;
 
     activeLockCount += 1;
-    document.body.setAttribute('data-game-landscape', '1');
-    void acquireNativeLandscape();
+    if (rotateEnabled) {
+      document.body.setAttribute('data-game-landscape', '1');
+      void acquireNativeLandscape();
+    } else {
+      document.body.removeAttribute('data-game-landscape');
+      releaseNativeLandscape();
+    }
 
     const t = window.setTimeout(() => {
       window.dispatchEvent(new Event('resize'));
@@ -99,7 +104,7 @@ export function useLandscapeLock(enabled: boolean) {
         window.dispatchEvent(new Event('resize'));
       }, 60);
     };
-  }, [enabled]);
+  }, [enabled, rotateEnabled]);
 
   const forceCssLandscape = enabled && portrait && rotateEnabled;
 

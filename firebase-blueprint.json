@@ -174,6 +174,286 @@
         }
       },
       "required": ["id", "roomId", "senderUid", "senderClientId", "senderName", "text", "createdAt"]
+    },
+    "WorkshopItemRecord": {
+      "title": "WorkshopItemRecord",
+      "description": "Public community Workshop metadata header (themes, fonts, icons, games, sticker packs up to 30 stickers).",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["theme", "font_pack", "icon_pack", "sticker_pack", "game"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "authorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "chunkCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "kind", "title", "authorUid", "authorId", "authorName", "chunkCount", "createdAt", "updatedAt"]
+    },
+    "WorkshopChunk": {
+      "title": "WorkshopChunk",
+      "description": "Chunked payload fragment for a Workshop item so large packs (up to 30 stickers/fonts/themes) stay under Firestore doc limits.",
+      "type": "object",
+      "properties": {
+        "itemId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "idx": {
+          "type": "number"
+        },
+        "authorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "data": {
+          "type": "string",
+          "maxLength": 80000
+        }
+      },
+      "required": ["itemId", "idx", "authorUid", "data"]
+    },
+    "SocialPost": {
+      "title": "SocialPost",
+      "description": "Public Facebook-style feed post header supporting memes, photos, videos, and vertical reels.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": ["photo", "meme", "video", "reel"]
+        },
+        "caption": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "authorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "authorAvatar": {
+          "type": "string",
+          "maxLength": 28000
+        },
+        "authorVerified": {
+          "type": "boolean"
+        },
+        "authorCreator": {
+          "type": "boolean"
+        },
+        "mediaMime": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "chunkCount": {
+          "type": "number"
+        },
+        "likeCount": {
+          "type": "number"
+        },
+        "commentCount": {
+          "type": "number"
+        },
+        "shareCount": {
+          "type": "number"
+        },
+        "reportCount": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "kind", "caption", "authorUid", "authorId", "authorName", "chunkCount", "likeCount", "commentCount", "shareCount", "reportCount", "createdAt", "updatedAt"]
+    },
+    "SocialPostChunk": {
+      "title": "SocialPostChunk",
+      "description": "Chunked base64 media data for a feed post or reel (image, meme, video).",
+      "type": "object",
+      "properties": {
+        "postId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "idx": {
+          "type": "number"
+        },
+        "authorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "data": {
+          "type": "string",
+          "maxLength": 80000
+        }
+      },
+      "required": ["postId", "idx", "authorUid", "data"]
+    },
+    "SocialPostLike": {
+      "title": "SocialPostLike",
+      "description": "Per-user like record keyed by auth UID to prevent duplicate likes.",
+      "type": "object",
+      "properties": {
+        "postId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["postId", "uid", "userName", "createdAt"]
+    },
+    "SocialPostComment": {
+      "title": "SocialPostComment",
+      "description": "Public comment attached to a feed post or reel.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "postId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "authorName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "authorAvatar": {
+          "type": "string",
+          "maxLength": 28000
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "postId", "authorUid", "authorId", "authorName", "text", "createdAt"]
+    },
+    "SocialPostReport": {
+      "title": "SocialPostReport",
+      "description": "Moderation report keyed by reporter auth UID to prevent duplicate report spam.",
+      "type": "object",
+      "properties": {
+        "postId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reporterName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "reason": {
+          "type": "string",
+          "enum": ["spam", "inapropiado", "acoso", "violencia", "otro"]
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 240
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["postId", "uid", "reporterName", "reason", "createdAt"]
     }
   },
   "firestore": {
@@ -192,6 +472,34 @@
     "/rooms/{roomId}/messages/{messageId}": {
       "schema": { "$ref": "#/entities/RoomMessage" },
       "description": "Lightweight text messages synced via Firestore offline cache."
+    },
+    "/workshop/{itemId}": {
+      "schema": { "$ref": "#/entities/WorkshopItemRecord" },
+      "description": "Global Workshop catalog visible and downloadable by all signed-in users."
+    },
+    "/workshop/{itemId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/WorkshopChunk" },
+      "description": "Payload chunks for Workshop themes, fonts, icons, games, and up to 30-sticker packs."
+    },
+    "/posts/{postId}": {
+      "schema": { "$ref": "#/entities/SocialPost" },
+      "description": "Public Facebook-style feed posts (memes, photos, videos, reels)."
+    },
+    "/posts/{postId}/chunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/SocialPostChunk" },
+      "description": "Chunked media payloads for feed posts and reels."
+    },
+    "/posts/{postId}/likes/{likeUid}": {
+      "schema": { "$ref": "#/entities/SocialPostLike" },
+      "description": "Per-user likes keyed by auth UID."
+    },
+    "/posts/{postId}/comments/{commentId}": {
+      "schema": { "$ref": "#/entities/SocialPostComment" },
+      "description": "Comments posted under a feed post or reel."
+    },
+    "/posts/{postId}/reports/{reportUid}": {
+      "schema": { "$ref": "#/entities/SocialPostReport" },
+      "description": "Moderation reports submitted by signed-in users."
     }
   }
 }

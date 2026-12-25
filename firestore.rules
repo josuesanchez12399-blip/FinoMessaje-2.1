@@ -108,6 +108,125 @@ service cloud.firestore {
         && data.createdAt == request.time;
     }
 
+    function isValidWorkshopKind(kind) {
+      return kind in ['theme', 'font_pack', 'icon_pack', 'sticker_pack', 'game'];
+    }
+
+    function isValidWorkshopItem(data) {
+      return data.keys().hasAll([
+          'id', 'kind', 'title', 'authorUid', 'authorId', 'authorName', 'chunkCount', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'kind', 'title', 'description', 'authorUid', 'authorId', 'authorName', 'chunkCount', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.kind is string && isValidWorkshopKind(data.kind)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 64
+        && (!('description' in data) || (data.description is string && data.description.size() <= 160))
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 64
+        && data.chunkCount is int && data.chunkCount >= 1 && data.chunkCount <= 60
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWorkshopChunk(data) {
+      return data.keys().hasAll(['itemId', 'idx', 'authorUid', 'data'])
+        && data.keys().hasOnly(['itemId', 'idx', 'authorUid', 'data'])
+        && isValidId(data.itemId)
+        && data.idx is int && data.idx >= 0 && data.idx < 60
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 80000;
+    }
+
+    function isValidPostKind(kind) {
+      return kind in ['photo', 'meme', 'video', 'reel'];
+    }
+
+    function isValidReportReason(reason) {
+      return reason in ['spam', 'inapropiado', 'acoso', 'violencia', 'otro'];
+    }
+
+    function isValidSocialPost(data) {
+      return data.keys().hasAll([
+          'id', 'kind', 'caption', 'authorUid', 'authorId', 'authorName',
+          'chunkCount', 'likeCount', 'commentCount', 'shareCount', 'reportCount',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'kind', 'caption', 'authorUid', 'authorId', 'authorName',
+          'authorAvatar', 'authorVerified', 'authorCreator', 'mediaMime',
+          'chunkCount', 'likeCount', 'commentCount', 'shareCount', 'reportCount',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.kind is string && isValidPostKind(data.kind)
+        && data.caption is string && data.caption.size() <= 600
+        && isValidId(data.authorUid)
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 64
+        && (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 28000))
+        && (!('authorVerified' in data) || data.authorVerified is bool)
+        && (!('authorCreator' in data) || data.authorCreator is bool)
+        && (!('mediaMime' in data) || (data.mediaMime is string && data.mediaMime.size() <= 64))
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 60
+        && data.likeCount is int && data.likeCount >= 0
+        && data.commentCount is int && data.commentCount >= 0
+        && data.shareCount is int && data.shareCount >= 0
+        && data.reportCount is int && data.reportCount >= 0
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSocialPostChunk(data) {
+      return data.keys().hasAll(['postId', 'idx', 'authorUid', 'data'])
+        && data.keys().hasOnly(['postId', 'idx', 'authorUid', 'data'])
+        && isValidId(data.postId)
+        && data.idx is int && data.idx >= 0 && data.idx < 60
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 80000;
+    }
+
+    function isValidSocialPostLike(data) {
+      return data.keys().hasAll(['postId', 'uid', 'userName', 'createdAt'])
+        && data.keys().hasOnly(['postId', 'uid', 'userName', 'createdAt'])
+        && isValidId(data.postId)
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.userName is string && data.userName.size() >= 1 && data.userName.size() <= 64
+        && data.createdAt == request.time;
+    }
+
+    function isValidSocialPostComment(data) {
+      return data.keys().hasAll(['id', 'postId', 'authorUid', 'authorId', 'authorName', 'text', 'createdAt'])
+        && data.keys().hasOnly(['id', 'postId', 'authorUid', 'authorId', 'authorName', 'authorAvatar', 'text', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.postId)
+        && isValidId(data.authorUid)
+        && data.authorUid == request.auth.uid
+        && isValidId(data.authorId)
+        && data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 64
+        && (!('authorAvatar' in data) || (data.authorAvatar is string && data.authorAvatar.size() <= 28000))
+        && data.text is string && data.text.size() >= 1 && data.text.size() <= 500
+        && data.createdAt == request.time;
+    }
+
+    function isValidSocialPostReport(data) {
+      return data.keys().hasAll(['postId', 'uid', 'reporterName', 'reason', 'createdAt'])
+        && data.keys().hasOnly(['postId', 'uid', 'reporterName', 'reason', 'details', 'createdAt'])
+        && isValidId(data.postId)
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.reporterName is string && data.reporterName.size() >= 1 && data.reporterName.size() <= 64
+        && data.reason is string && isValidReportReason(data.reason)
+        && (!('details' in data) || (data.details is string && data.details.size() <= 240))
+        && data.createdAt == request.time;
+    }
+
     // ---------------------------------------------------------
     // /creators/{creatorId} — Private Creator Key Proofs
     // ---------------------------------------------------------
@@ -239,6 +358,209 @@ service cloud.firestore {
           && isValidId(roomId)
           && isValidId(messageId)
           && (existing().senderUid == request.auth.uid || isCreatorUser());
+      }
+    }
+
+    // ---------------------------------------------------------
+    // /workshop/{itemId} — Global Community Workshop Catalog
+    // ---------------------------------------------------------
+    match /workshop/{itemId} {
+      allow get: if isSignedIn() && isValidId(itemId);
+      allow list: if isSignedIn()
+        && resource.data.id is string
+        && resource.data.kind in ['theme', 'font_pack', 'icon_pack', 'sticker_pack', 'game'];
+
+      allow create: if isSignedIn()
+        && isValidId(itemId)
+        && isValidWorkshopItem(incoming())
+        && incoming().id == itemId
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(itemId)
+        && isValidWorkshopItem(incoming())
+        && incoming().id == existing().id
+        && incoming().kind == existing().kind
+        && incoming().authorUid == existing().authorUid
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (existing().authorUid == request.auth.uid || isCreatorUser())
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'authorName', 'chunkCount', 'updatedAt'
+        ]);
+
+      allow delete: if isSignedIn()
+        && isValidId(itemId)
+        && (existing().authorUid == request.auth.uid || isCreatorUser());
+
+      match /chunks/{chunkId} {
+        allow get: if isSignedIn() && isValidId(itemId) && isValidId(chunkId);
+        allow list: if isSignedIn() && resource.data.itemId == itemId;
+
+        allow create: if isSignedIn()
+          && isValidId(itemId)
+          && isValidId(chunkId)
+          && isValidWorkshopChunk(incoming())
+          && incoming().itemId == itemId
+          && existsAfter(/databases/$(database)/documents/workshop/$(itemId));
+
+        allow update: if isSignedIn()
+          && isValidId(itemId)
+          && isValidId(chunkId)
+          && isValidWorkshopChunk(incoming())
+          && incoming().itemId == existing().itemId
+          && incoming().authorUid == existing().authorUid
+          && (existing().authorUid == request.auth.uid || isCreatorUser())
+          && incoming().diff(existing()).affectedKeys().hasOnly(['idx', 'data']);
+
+        allow delete: if isSignedIn()
+          && isValidId(itemId)
+          && isValidId(chunkId)
+          && (existing().authorUid == request.auth.uid || isCreatorUser());
+      }
+    }
+
+    // ---------------------------------------------------------
+    // /posts/{postId} — Facebook-style Social Feed & Reels
+    // ---------------------------------------------------------
+    match /posts/{postId} {
+      allow get: if isSignedIn() && isValidId(postId);
+      allow list: if isSignedIn()
+        && resource.data.id is string
+        && resource.data.kind in ['photo', 'meme', 'video', 'reel'];
+
+      allow create: if isSignedIn()
+        && isValidId(postId)
+        && isValidSocialPost(incoming())
+        && incoming().id == postId
+        && incoming().authorUid == request.auth.uid
+        && incoming().likeCount == 0
+        && incoming().commentCount == 0
+        && incoming().shareCount == 0
+        && incoming().reportCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidId(postId)
+        && isValidSocialPost(incoming())
+        && incoming().id == existing().id
+        && incoming().kind == existing().kind
+        && incoming().authorUid == existing().authorUid
+        && incoming().authorId == existing().authorId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Author or Creator edits caption
+          (
+            (existing().authorUid == request.auth.uid || isCreatorUser())
+            && incoming().diff(existing()).affectedKeys().hasOnly(['caption', 'updatedAt'])
+          )
+          // Action 2: Safe +/-1 engagement counter increments by any signed-in user
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['likeCount', 'updatedAt'])
+            && (
+              (incoming().likeCount == existing().likeCount + 1
+                && existsAfter(/databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid)))
+              || (incoming().likeCount == existing().likeCount - 1
+                && !existsAfter(/databases/$(database)/documents/posts/$(postId)/likes/$(request.auth.uid)))
+            )
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['commentCount', 'updatedAt'])
+            && (incoming().commentCount == existing().commentCount + 1
+              || incoming().commentCount == existing().commentCount - 1)
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['shareCount', 'updatedAt'])
+            && incoming().shareCount == existing().shareCount + 1
+          )
+          || (
+            incoming().diff(existing()).affectedKeys().hasOnly(['reportCount', 'updatedAt'])
+            && incoming().reportCount == existing().reportCount + 1
+            && existsAfter(/databases/$(database)/documents/posts/$(postId)/reports/$(request.auth.uid))
+          )
+        );
+
+      allow delete: if isSignedIn()
+        && isValidId(postId)
+        && (existing().authorUid == request.auth.uid || isCreatorUser());
+
+      match /chunks/{chunkId} {
+        allow get: if isSignedIn() && isValidId(postId) && isValidId(chunkId);
+        allow list: if isSignedIn() && resource.data.postId == postId;
+
+        allow create: if isSignedIn()
+          && isValidId(postId)
+          && isValidId(chunkId)
+          && isValidSocialPostChunk(incoming())
+          && incoming().postId == postId
+          && existsAfter(/databases/$(database)/documents/posts/$(postId));
+
+        allow update: if false;
+        allow delete: if isSignedIn()
+          && isValidId(postId)
+          && isValidId(chunkId)
+          && (existing().authorUid == request.auth.uid || isCreatorUser());
+      }
+
+      match /likes/{likeUid} {
+        allow get: if isSignedIn() && isValidId(postId) && isValidId(likeUid);
+        allow list: if isSignedIn() && resource.data.postId == postId;
+
+        allow create: if isSignedIn()
+          && isValidId(postId)
+          && isValidId(likeUid)
+          && likeUid == request.auth.uid
+          && isValidSocialPostLike(incoming())
+          && incoming().postId == postId
+          && existsAfter(/databases/$(database)/documents/posts/$(postId));
+
+        allow update: if false;
+        allow delete: if isSignedIn()
+          && isValidId(postId)
+          && isValidId(likeUid)
+          && likeUid == request.auth.uid;
+      }
+
+      match /comments/{commentId} {
+        allow get: if isSignedIn() && isValidId(postId) && isValidId(commentId);
+        allow list: if isSignedIn() && resource.data.postId == postId;
+
+        allow create: if isSignedIn()
+          && isValidId(postId)
+          && isValidId(commentId)
+          && isValidSocialPostComment(incoming())
+          && incoming().id == commentId
+          && incoming().postId == postId
+          && existsAfter(/databases/$(database)/documents/posts/$(postId));
+
+        allow update: if false;
+        allow delete: if isSignedIn()
+          && isValidId(postId)
+          && isValidId(commentId)
+          && (existing().authorUid == request.auth.uid || isCreatorUser());
+      }
+
+      match /reports/{reportUid} {
+        allow get: if isSignedIn()
+          && isValidId(postId)
+          && isValidId(reportUid)
+          && (reportUid == request.auth.uid || isCreatorUser());
+        allow list: if isCreatorUser() && resource.data.postId == postId;
+
+        allow create: if isSignedIn()
+          && isValidId(postId)
+          && isValidId(reportUid)
+          && reportUid == request.auth.uid
+          && isValidSocialPostReport(incoming())
+          && incoming().postId == postId
+          && existsAfter(/databases/$(database)/documents/posts/$(postId));
+
+        allow update: if false;
+        allow delete: if isCreatorUser() && isValidId(postId) && isValidId(reportUid);
       }
     }
 

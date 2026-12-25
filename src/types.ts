@@ -57,6 +57,7 @@ export interface AppSettings {
   compactStickers: boolean;
   liteMedia: boolean;
   hidePou: boolean;
+  titleFont?: WorkshopFontId | '';
 }
 
 export interface MusicActivity {
@@ -140,6 +141,9 @@ export interface ChatMessage {
   sticker: string;
   stickerAudio?: string;
   stickerAudioDuration?: number;
+  stickerIsVideo?: boolean;
+  stickerMuted?: boolean;
+  stickerTextOverlay?: StickerTextOverlay;
   audio: string;
   audioDuration: number;
   video?: string;
@@ -186,6 +190,9 @@ export interface FavoriteMessage {
   sticker: string;
   stickerAudio?: string;
   stickerAudioDuration?: number;
+  stickerIsVideo?: boolean;
+  stickerMuted?: boolean;
+  stickerTextOverlay?: StickerTextOverlay;
   audio: string;
   audioDuration: number;
   video?: string;
@@ -237,11 +244,23 @@ export interface ChatMeta {
   lastTs?: number;
 }
 
+export interface StickerTextOverlay {
+  text: string;
+  font: string;
+  size: number;
+  x: number; // 0..100 percent
+  y: number; // 0..100 percent
+  color: string;
+}
+
 export interface CustomSticker {
   id: string;
   data: string;
   audio?: string;
   audioDuration?: number;
+  isVideo?: boolean;
+  muted?: boolean;
+  textOverlay?: StickerTextOverlay;
   packId?: string;
   ts: number;
   builtin?: boolean;
@@ -375,7 +394,6 @@ export type WorkshopGameTemplate =
   | 'trivia'
   | 'truth_dare'
   | 'word_guess'
-  | 'duel1v1'
   | 'pong1v1'
   | 'penalties1v1';
 
@@ -480,6 +498,45 @@ export interface UserStatusItem {
   expiresAt: number;
 }
 
+// ---------- SOCIAL FEED & REELS (FACEBOOK-STYLE) ----------
+export type SocialPostKind = 'photo' | 'meme' | 'video' | 'reel';
+export type SocialReportReason = 'spam' | 'inapropiado' | 'acoso' | 'violencia' | 'otro';
+
+export interface SocialPostComment {
+  id: string;
+  postId: string;
+  authorUid?: string;
+  authorId: string;
+  authorName: string;
+  authorAvatar?: string;
+  text: string;
+  createdAt: number;
+}
+
+export interface SocialPost {
+  id: string;
+  kind: SocialPostKind;
+  caption: string;
+  authorUid?: string;
+  authorId: string;
+  authorName: string;
+  authorAvatar?: string;
+  authorVerified?: boolean;
+  authorCreator?: boolean;
+  mediaMime?: string;
+  mediaData?: string;
+  chunkCount?: number;
+  likeCount: number;
+  commentCount: number;
+  shareCount: number;
+  reportCount: number;
+  likedByMe?: boolean;
+  reportedByMe?: boolean;
+  createdAt: number;
+  updatedAt?: number;
+  localOnly?: boolean;
+}
+
 
 export interface LocalMeshDevice {
   id: string;
@@ -488,7 +545,19 @@ export interface LocalMeshDevice {
   lastSeen: number;
 }
 
-export type MiniGameId = 'tictactoe' | 'connect4' | 'rps' | 'memory' | 'reaction' | 'kart3d';
+export type MiniGameId =
+  | 'tictactoe'
+  | 'connect4'
+  | 'rps'
+  | 'memory'
+  | 'reaction'
+  | 'wordle'
+  | 'hangman'
+  | 'millionaire'
+  | 'chess'
+  | 'ludo';
+
+export type PartyGameId = 'wordle' | 'hangman' | 'millionaire' | 'chess' | 'ludo';
 
 export type RpsChoice = 'rock' | 'paper' | 'scissors';
 
@@ -629,6 +698,15 @@ export type GameSignalPacket =
       ts: number;
     }
   | {
+      kind: 'game_party_event';
+      room: string;
+      clientId: string;
+      senderName: string;
+      gameId: PartyGameId;
+      payload: Record<string, unknown>;
+      ts: number;
+    }
+  | {
       kind: 'game_leave';
       room: string;
       clientId: string;
@@ -662,6 +740,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   compactStickers: false,
   liteMedia: false,
   hidePou: false,
+  titleFont: '',
 };
 
 export function createDefaultProfile(name = 'Usuario'): ProfileData {

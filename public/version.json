@@ -1,0 +1,7 @@
+{
+  "version": "2.2.0",
+  "build": 220,
+  "releasedAt": "2026-12-25T17:30:00Z",
+  "notes": "Llamadas estilo Discord con fondo pantalla verde, indicador de voz iluminado, pantalla compartida y 15 modificadores de voz. Juegos en pantalla completa: Wordle configurable, Ahorcado por turnos, Encuestas Millonarias, Ajedrez y Ludo. Muro y Reels en cristal líquido negro, Workshop y stickers con video.",
+  "repo": "josuesanchez12399-blip/FinoMessaje-2.1"
+}

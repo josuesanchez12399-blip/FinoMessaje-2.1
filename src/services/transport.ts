@@ -491,7 +491,8 @@ export class FinoTransportManager {
         );
         return true;
       }
-      const total = Math.ceil(json.length / CHUNK_SIZE);
+      const chunkLen = 14000;
+      const total = Math.ceil(json.length / chunkLen);
       if (total > MAX_CHUNKS_PER_MEDIA) return false;
       const sendBatch = (startIdx: number) => {
         if (!this.directoryMqttClient || !this.directoryConnected) return;
@@ -501,12 +502,13 @@ export class FinoTransportManager {
             itemId: item.id,
             idx: i,
             total,
-            data: json.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE),
+            data: json.slice(i * chunkLen, (i + 1) * chunkLen),
           });
+          // retain: true ensures users who open the Workshop later still receive every chunk!
           this.directoryMqttClient.publish(
             `finomessage/global/v2/workshop_chunks/${item.id}/${i}`,
             pkt,
-            { retain: false, qos: 0 }
+            { retain: true, qos: 0 }
           );
         }
         if (end < total) {

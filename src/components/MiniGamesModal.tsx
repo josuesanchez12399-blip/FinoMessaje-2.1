@@ -4,6 +4,7 @@ import type {
   MiniGameId,
   MiniGameMatch,
   MiniGameRole,
+  PartyGameId,
   ProfileData,
   RpsChoice,
 } from '../types';
@@ -29,11 +30,39 @@ export const MINI_GAME_CATALOG: {
   badge?: string;
 }[] = [
   {
-    id: 'kart3d',
-    title: 'Turbo Kart 3D',
-    subtitle: 'Carreras 3D estilo Mario Kart · 3 vueltas',
-    rules: 'Derrapa, usa turbos, recoge cajas con ítems (Turbo, Plátano, EMP) y cruza primero la meta.',
-    badge: 'NUEVO 3D',
+    id: 'wordle',
+    title: 'Wordle Español',
+    subtitle: '1–8 jugadores · Adivina la palabra de 5 letras',
+    rules: 'Tienes 6 intentos con pistas de colores. Funciona solo, en chat o dentro de llamadas.',
+    badge: '1–8 JUG',
+  },
+  {
+    id: 'hangman',
+    title: 'Ahorcado',
+    subtitle: '1–8 jugadores · Pistas y marcador grupal',
+    rules: 'Descubre la palabra secreta letra por letra antes de completar los 6 errores.',
+    badge: '1–8 JUG',
+  },
+  {
+    id: 'millionaire',
+    title: 'Adivinanzas Millonarias',
+    subtitle: '1–8 jugadores · Primero a 10 puntos gana',
+    rules: 'Vota la respuesta correcta entre 4 opciones. Al acabar el tiempo se muestran los votos y aciertos.',
+    badge: 'NUEVO',
+  },
+  {
+    id: 'chess',
+    title: 'Ajedrez',
+    subtitle: '1–2 jugadores · Online, Local o vs Bot',
+    rules: 'Clásico tablero 8×8 con movimientos legales, jaque mate y partidas en sala.',
+    badge: 'NUEVO',
+  },
+  {
+    id: 'ludo',
+    title: 'Ludo',
+    subtitle: '2–4 jugadores · Con dado y Bots',
+    rules: 'Saca un 6 para salir, captura fichas rivales y lleva tus 4 fichas a la meta.',
+    badge: 'NUEVO',
   },
   {
     id: 'tictactoe',
@@ -251,13 +280,42 @@ const RpsIcon: React.FC<{ choice: RpsChoice }> = ({ choice }) => {
 };
 
 const GameCatalogIcon: React.FC<{ gameId: MiniGameId }> = ({ gameId }) => {
-  if (gameId === 'kart3d') {
+  if (gameId === 'wordle' || gameId === 'hangman') {
     return (
       <svg viewBox="0 0 24 24" aria-hidden="true">
-        <path d="M3 14h18l-2-5H7l-4 5z" />
-        <circle cx="7" cy="17" r="2.2" />
-        <circle cx="17" cy="17" r="2.2" />
-        <path d="M13 5l3 4" />
+        <rect x="3" y="5" width="18" height="14" rx="2.5" />
+        <path d="M8 15l2.5-6 2.5 6" />
+        <line x1="9" y1="13" x2="12" y2="13" />
+        <line x1="15.5" y1="9" x2="15.5" y2="15" />
+      </svg>
+    );
+  }
+  if (gameId === 'millionaire') {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M9.5 9.5a2.5 2.5 0 0 1 5 0c0 1.8-2.5 2-2.5 3.5" />
+        <circle cx="12" cy="16.5" r="0.8" fill="currentColor" />
+      </svg>
+    );
+  }
+  if (gameId === 'chess') {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M9 4h6l-1 4h2l-2 4 2 6H8l2-6-2-4h2L9 4z" />
+        <line x1="6" y1="20" x2="18" y2="20" />
+      </svg>
+    );
+  }
+  if (gameId === 'ludo') {
+    return (
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="4" y="4" width="16" height="16" rx="3" />
+        <circle cx="9" cy="9" r="1.4" fill="currentColor" />
+        <circle cx="15" cy="9" r="1.4" fill="currentColor" />
+        <circle cx="12" cy="12" r="1.4" fill="currentColor" />
+        <circle cx="9" cy="15" r="1.4" fill="currentColor" />
+        <circle cx="15" cy="15" r="1.4" fill="currentColor" />
       </svg>
     );
   }
@@ -354,7 +412,7 @@ interface MiniGamesModalProps {
   onClose: () => void;
   onCopyRoomCode: () => void;
   onSendInvite: (gameId: MiniGameId, targetPeer: ProfileData | null) => void;
-  onPlayKartSolo: () => void;
+  onOpenPartyGame: (gameId: PartyGameId) => void;
   onAcceptInvite: () => void;
   onDeclineInvite: () => void;
   onPlayTttCell: (index: number) => void;
@@ -379,7 +437,7 @@ export const MiniGamesModal: React.FC<MiniGamesModalProps> = ({
   onClose,
   onCopyRoomCode,
   onSendInvite,
-  onPlayKartSolo,
+  onOpenPartyGame,
   onAcceptInvite,
   onDeclineInvite,
   onPlayTttCell,
@@ -394,6 +452,23 @@ export const MiniGamesModal: React.FC<MiniGamesModalProps> = ({
   onSwitchGameView,
 }) => {
   const [selectedTargetId, setSelectedTargetId] = useState<string>('auto');
+  const [isFs, setIsFs] = useState<boolean>(
+    () => typeof document !== 'undefined' && Boolean(document.fullscreenElement)
+  );
+
+  useEffect(() => {
+    const onFs = () => setIsFs(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    } else {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    }
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -465,6 +540,15 @@ export const MiniGamesModal: React.FC<MiniGamesModalProps> = ({
             {showPicker ? 'Minijuegos de 2' : getMiniGameTitle(activeMatch.gameId)}
           </h2>
           <div style={{ display: 'flex', alignItems: 'center', gap: '6px' }}>
+            <button
+              className="icon-circle-btn glass-interactive"
+              type="button"
+              aria-label={isFs ? 'Salir de pantalla completa' : 'Pantalla completa'}
+              title={isFs ? 'Salir de pantalla completa' : 'Pantalla completa'}
+              onClick={toggleFullscreen}
+            >
+              <span style={{ fontSize: '0.95rem', fontWeight: 700 }}>{isFs ? '⤢' : '⛶'}</span>
+            </button>
             {!showPicker && isPortrait && (
               <button
                 className="icon-circle-btn glass-interactive"
@@ -562,37 +646,42 @@ export const MiniGamesModal: React.FC<MiniGamesModalProps> = ({
             </div>
 
             <div className="minigame-catalog">
-              {MINI_GAME_CATALOG.map((game) => (
-                <div key={game.id} className="minigame-card-wrap">
-                  <button
-                    type="button"
-                    className={`minigame-card glass-interactive${game.id === 'kart3d' ? ' featured-kart' : ''}`}
-                    onClick={() => onSendInvite(game.id, resolvedTarget)}
-                  >
-                    <div className="minigame-card-icon">
-                      <GameCatalogIcon gameId={game.id} />
-                    </div>
-                    <div className="minigame-card-body">
-                      <span className="minigame-card-title">
-                        {game.title}
-                        {game.badge && <span className="minigame-new-tag">{game.badge}</span>}
-                      </span>
-                      <span className="minigame-card-sub">{game.subtitle}</span>
-                      <span className="minigame-card-desc">{game.rules}</span>
-                    </div>
-                    <span className="minigame-card-cta">Retar ›</span>
-                  </button>
-                  {game.id === 'kart3d' && (
+              {MINI_GAME_CATALOG.map((game) => {
+                const isParty =
+                  game.id === 'wordle' ||
+                  game.id === 'hangman' ||
+                  game.id === 'millionaire' ||
+                  game.id === 'chess' ||
+                  game.id === 'ludo';
+                return (
+                  <div key={game.id} className="minigame-card-wrap">
                     <button
                       type="button"
-                      className="kart-solo-launch-btn glass-interactive"
-                      onClick={onPlayKartSolo}
+                      className={`minigame-card glass-interactive${game.id === 'chess' || game.id === 'ludo' || game.id === 'millionaire' ? ' featured-party' : ''}`}
+                      onClick={() => {
+                        if (isParty) {
+                          onOpenPartyGame(game.id as PartyGameId);
+                        } else {
+                          onSendInvite(game.id, resolvedTarget);
+                        }
+                      }}
                     >
-                      🏁 Jugar Turbo Kart 3D solo vs IA (inmediato)
+                      <div className="minigame-card-icon">
+                        <GameCatalogIcon gameId={game.id} />
+                      </div>
+                      <div className="minigame-card-body">
+                        <span className="minigame-card-title">
+                          {game.title}
+                          {game.badge && <span className="minigame-new-tag">{game.badge}</span>}
+                        </span>
+                        <span className="minigame-card-sub">{game.subtitle}</span>
+                        <span className="minigame-card-desc">{game.rules}</span>
+                      </div>
+                      <span className="minigame-card-cta">{isParty ? 'Jugar ›' : 'Retar ›'}</span>
                     </button>
-                  )}
-                </div>
-              ))}
+                  </div>
+                );
+              })}
             </div>
           </>
         )}

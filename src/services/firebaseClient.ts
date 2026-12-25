@@ -6,22 +6,34 @@ import {
   doc,
   getDoc,
   getDocFromServer,
+  getDocs,
   getFirestore,
+  increment,
   initializeFirestore,
   limit,
   onSnapshot,
+  orderBy,
   persistentLocalCache,
   persistentMultipleTabManager,
   query,
   serverTimestamp,
   setDoc,
   updateDoc,
+  where,
   writeBatch,
   type Firestore,
   type Unsubscribe,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
-import type { FramePreset, ProfileData } from '../types';
+import type {
+  FramePreset,
+  ProfileData,
+  SocialPost,
+  SocialPostComment,
+  SocialPostKind,
+  SocialReportReason,
+  WorkshopItem,
+} from '../types';
 import { sha256Hex, verifyCreatorMasterKey } from '../config/creator';
 
 export enum OperationType {
@@ -525,3 +537,596 @@ export async function syncMessageToFirestore(
     return false;
   }
 }
+
+// ---------------------------------------------------------
+// GLOBAL WORKSHOP SYNC (Themes, Fonts, Icons, Games, 30-Sticker Packs)
+// ---------------------------------------------------------
+const WS_CHUNK_LEN = 60000;
+const WS_MAX_CHUNKS = 55;
+
+export async function publishWorkshopItemToFirestore(
+  item: WorkshopItem
+): Promise<boolean> {
+  const user = await ensureAnonymousAuth();
+  if (!user) return false;
+  const safeId = sanitizeId(item.id, `ws_${Date.now()}`);
+  const headerPath = `workshop/${safeId}`;
+  try {
+    const payload = JSON.stringify(item);
+    const totalChunks = Math.max(1, Math.ceil(payload.length / WS_CHUNK_LEN));
+    if (totalChunks > WS_MAX_CHUNKS) {
+      console.warn('[FinoMessage] Workshop item too large for Firestore chunks:', totalChunks);
+      return false;
+    }
+
+    const headerRef = doc(firebaseDb, 'workshop', safeId);
+    const existingSnap = await getDoc(headerRef).catch(() => null);
+    const batch0 = writeBatch(firebaseDb);
+
+    if (!existingSnap || !existingSnap.exists()) {
+      batch0.set(headerRef, {
+        id: safeId,
+        kind: item.kind,
+        title: String(item.title || 'Mod').slice(0, 64),
+        description: String(item.description || '').slice(0, 160),
+        authorUid: user.uid,
+        authorId: sanitizeId(item.authorId || user.uid),
+        authorName: String(item.authorName || 'Creador').slice(0, 64),
+        chunkCount: totalChunks,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch0.update(headerRef, {
+        title: String(item.title || 'Mod').slice(0, 64),
+        description: String(item.description || '').slice(0, 160),
+        authorName: String(item.authorName || 'Creador').slice(0, 64),
+        chunkCount: totalChunks,
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const firstBatchCount = Math.min(totalChunks, 8);
+    for (let i = 0; i < firstBatchCount; i++) {
+      const chunkRef = doc(firebaseDb, 'workshop', safeId, 'chunks', `c_${i}`);
+      batch0.set(chunkRef, {
+        itemId: safeId,
+        idx: i,
+        authorUid: user.uid,
+        data: payload.slice(i * WS_CHUNK_LEN, (i + 1) * WS_CHUNK_LEN),
+      });
+    }
+    await batch0.commit();
+
+    // Commit any remaining chunks in groups of 8 (keeps batches compact)
+    for (let start = firstBatchCount; start < totalChunks; start += 8) {
+      const batchN = writeBatch(firebaseDb);
+      const end = Math.min(totalChunks, start + 8);
+      for (let i = start; i < end; i++) {
+        const chunkRef = doc(firebaseDb, 'workshop', safeId, 'chunks', `c_${i}`);
+        batchN.set(chunkRef, {
+          itemId: safeId,
+          idx: i,
+          authorUid: user.uid,
+          data: payload.slice(i * WS_CHUNK_LEN, (i + 1) * WS_CHUNK_LEN),
+        });
+      }
+      await batchN.commit();
+    }
+
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, headerPath);
+    return false;
+  }
+}
+
+export async function deleteWorkshopItemFromFirestore(itemId: string): Promise<boolean> {
+  const user = await ensureAnonymousAuth();
+  if (!user) return false;
+  const safeId = sanitizeId(itemId);
+  const path = `workshop/${safeId}`;
+  try {
+    const chunksSnap = await getDocs(
+      query(collection(firebaseDb, 'workshop', safeId, 'chunks'), where('itemId', '==', safeId), limit(60))
+    ).catch(() => null);
+    if (chunksSnap && !chunksSnap.empty) {
+      const batch = writeBatch(firebaseDb);
+      chunksSnap.forEach((d) => batch.delete(d.ref));
+      batch.delete(doc(firebaseDb, 'workshop', safeId));
+      await batch.commit();
+    } else {
+      await deleteDoc(doc(firebaseDb, 'workshop', safeId));
+    }
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+    return false;
+  }
+}
+
+const fetchedWorkshopVersionCache = new Map<string, number>();
+
+export function subscribeCloudWorkshopItems(
+  onItem: (item: WorkshopItem) => void,
+  onDelete: (authorId: string, itemId: string) => void
+): Unsubscribe {
+  const uid = firebaseAuth.currentUser?.uid;
+  if (!uid) return () => {};
+  const path = 'workshop';
+  const q = query(collection(firebaseDb, path), limit(80));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const aliveIds = new Set<string>();
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        const id = String(d.id || docSnap.id);
+        const kind = String(d.kind || '');
+        if (!['theme', 'font_pack', 'icon_pack', 'sticker_pack', 'game'].includes(kind)) return;
+        aliveIds.add(id);
+
+        const updatedMs =
+          d.updatedAt && typeof d.updatedAt.toMillis === 'function'
+            ? d.updatedAt.toMillis()
+            : Date.now();
+        const cachedVer = fetchedWorkshopVersionCache.get(id);
+        if (cachedVer && cachedVer >= updatedMs) return;
+        fetchedWorkshopVersionCache.set(id, updatedMs);
+
+        // Fetch full chunked payload asynchronously
+        void (async () => {
+          try {
+            const chunksSnap = await getDocs(
+              query(
+                collection(firebaseDb, 'workshop', id, 'chunks'),
+                where('itemId', '==', id),
+                limit(60)
+              )
+            );
+            if (chunksSnap.empty) return;
+            const ordered: { idx: number; data: string }[] = [];
+            chunksSnap.forEach((cSnap) => {
+              const cd = cSnap.data();
+              if (typeof cd.data === 'string') {
+                ordered.push({ idx: Number(cd.idx || 0), data: cd.data });
+              }
+            });
+            ordered.sort((a, b) => a.idx - b.idx);
+            const expectedCount = Number(d.chunkCount || ordered.length);
+            if (ordered.length < expectedCount) return;
+            const parsed = JSON.parse(ordered.map((c) => c.data).join('')) as WorkshopItem;
+            if (parsed && parsed.id && parsed.kind && parsed.title) {
+              onItem(parsed);
+            }
+          } catch (err) {
+            fetchedWorkshopVersionCache.delete(id);
+            handleFirestoreError(err, OperationType.LIST, `workshop/${id}/chunks`);
+          }
+        })();
+      });
+
+      // Notify removals only for items previously seen from Firestore
+      fetchedWorkshopVersionCache.forEach((_ts, seenId) => {
+        if (!aliveIds.has(seenId)) {
+          fetchedWorkshopVersionCache.delete(seenId);
+          onDelete('', seenId);
+        }
+      });
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+// ---------------------------------------------------------
+// SOCIAL FEED & REELS (Facebook-style Posts, Likes, Comments, Shares, Reports)
+// ---------------------------------------------------------
+const POST_CHUNK_LEN = 60000;
+const POST_MAX_CHUNKS = 58;
+const postMediaCache = new Map<string, string>();
+const VALID_POST_KINDS: SocialPostKind[] = ['photo', 'meme', 'video', 'reel'];
+
+export function getCachedPostMedia(postId: string): string {
+  return postMediaCache.get(postId) || '';
+}
+
+export async function publishSocialPostToFirestore(
+  post: SocialPost
+): Promise<'synced' | 'too_large' | 'local-only'> {
+  const user = await ensureAnonymousAuth();
+  if (!user) return 'local-only';
+  const safeId = sanitizeId(post.id, `p_${Date.now()}`);
+  const headerPath = `posts/${safeId}`;
+  try {
+    const rawMedia = post.mediaData || '';
+    const totalChunks = rawMedia ? Math.ceil(rawMedia.length / POST_CHUNK_LEN) : 0;
+    if (totalChunks > POST_MAX_CHUNKS) {
+      return 'too_large';
+    }
+
+    const safeAvatar =
+      post.authorAvatar && post.authorAvatar.length <= 27500 ? post.authorAvatar : '';
+    const headerRef = doc(firebaseDb, 'posts', safeId);
+    const batch0 = writeBatch(firebaseDb);
+
+    batch0.set(headerRef, {
+      id: safeId,
+      kind: VALID_POST_KINDS.includes(post.kind) ? post.kind : 'photo',
+      caption: String(post.caption || '').trim().slice(0, 600),
+      authorUid: user.uid,
+      authorId: sanitizeId(post.authorId || user.uid),
+      authorName: String(post.authorName || 'Usuario').trim().slice(0, 64) || 'Usuario',
+      authorAvatar: safeAvatar,
+      authorVerified: Boolean(post.authorVerified),
+      authorCreator: Boolean(post.authorCreator),
+      mediaMime: String(post.mediaMime || '').slice(0, 64),
+      chunkCount: totalChunks,
+      likeCount: 0,
+      commentCount: 0,
+      shareCount: 0,
+      reportCount: 0,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    const firstBatchCount = Math.min(totalChunks, 8);
+    for (let i = 0; i < firstBatchCount; i++) {
+      const chunkRef = doc(firebaseDb, 'posts', safeId, 'chunks', `c_${i}`);
+      batch0.set(chunkRef, {
+        postId: safeId,
+        idx: i,
+        authorUid: user.uid,
+        data: rawMedia.slice(i * POST_CHUNK_LEN, (i + 1) * POST_CHUNK_LEN),
+      });
+    }
+    await batch0.commit();
+
+    for (let start = firstBatchCount; start < totalChunks; start += 8) {
+      const batchN = writeBatch(firebaseDb);
+      const end = Math.min(totalChunks, start + 8);
+      for (let i = start; i < end; i++) {
+        const chunkRef = doc(firebaseDb, 'posts', safeId, 'chunks', `c_${i}`);
+        batchN.set(chunkRef, {
+          postId: safeId,
+          idx: i,
+          authorUid: user.uid,
+          data: rawMedia.slice(i * POST_CHUNK_LEN, (i + 1) * POST_CHUNK_LEN),
+        });
+      }
+      await batchN.commit();
+    }
+
+    if (rawMedia) postMediaCache.set(safeId, rawMedia);
+    return 'synced';
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, headerPath);
+    return 'local-only';
+  }
+}
+
+export async function fetchSocialPostMedia(
+  postId: string,
+  chunkCount: number
+): Promise<string> {
+  const safeId = sanitizeId(postId);
+  if (!safeId || chunkCount <= 0) return '';
+  const cached = postMediaCache.get(safeId);
+  if (cached) return cached;
+  const user = await ensureAnonymousAuth();
+  if (!user) return '';
+  const path = `posts/${safeId}/chunks`;
+  try {
+    const snap = await getDocs(
+      query(collection(firebaseDb, 'posts', safeId, 'chunks'), where('postId', '==', safeId), limit(60))
+    );
+    if (snap.empty) return '';
+    const ordered: { idx: number; data: string }[] = [];
+    snap.forEach((docSnap) => {
+      const d = docSnap.data();
+      if (typeof d.data === 'string') {
+        ordered.push({ idx: Number(d.idx || 0), data: d.data });
+      }
+    });
+    ordered.sort((a, b) => a.idx - b.idx);
+    if (ordered.length < chunkCount) return '';
+    const joined = ordered.map((c) => c.data).join('');
+    postMediaCache.set(safeId, joined);
+    return joined;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.LIST, path);
+    return '';
+  }
+}
+
+export function subscribeCloudSocialPosts(
+  onPosts: (posts: SocialPost[]) => void
+): Unsubscribe {
+  const uid = firebaseAuth.currentUser?.uid;
+  if (!uid) return () => {};
+  const path = 'posts';
+  const q = query(collection(firebaseDb, path), orderBy('createdAt', 'desc'), limit(45));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: SocialPost[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        const kind = String(d.kind || '') as SocialPostKind;
+        if (!VALID_POST_KINDS.includes(kind)) return;
+        const createdMs =
+          d.createdAt && typeof d.createdAt.toMillis === 'function'
+            ? d.createdAt.toMillis()
+            : Date.now();
+        const updatedMs =
+          d.updatedAt && typeof d.updatedAt.toMillis === 'function'
+            ? d.updatedAt.toMillis()
+            : createdMs;
+        const id = String(d.id || docSnap.id);
+        list.push({
+          id,
+          kind,
+          caption: String(d.caption || '').slice(0, 600),
+          authorUid: String(d.authorUid || ''),
+          authorId: String(d.authorId || ''),
+          authorName: String(d.authorName || 'Usuario').slice(0, 64),
+          authorAvatar: typeof d.authorAvatar === 'string' ? d.authorAvatar : '',
+          authorVerified: Boolean(d.authorVerified),
+          authorCreator: Boolean(d.authorCreator),
+          mediaMime: typeof d.mediaMime === 'string' ? d.mediaMime : '',
+          mediaData: postMediaCache.get(id) || '',
+          chunkCount: Number(d.chunkCount || 0),
+          likeCount: Math.max(0, Number(d.likeCount || 0)),
+          commentCount: Math.max(0, Number(d.commentCount || 0)),
+          shareCount: Math.max(0, Number(d.shareCount || 0)),
+          reportCount: Math.max(0, Number(d.reportCount || 0)),
+          createdAt: createdMs,
+          updatedAt: updatedMs,
+        });
+      });
+      onPosts(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function checkMyPostReactions(
+  postId: string
+): Promise<{ liked: boolean; reported: boolean }> {
+  const user = await ensureAnonymousAuth();
+  if (!user) return { liked: false, reported: false };
+  const safeId = sanitizeId(postId);
+  try {
+    const [likeSnap, repSnap] = await Promise.all([
+      getDoc(doc(firebaseDb, 'posts', safeId, 'likes', user.uid)).catch(() => null),
+      getDoc(doc(firebaseDb, 'posts', safeId, 'reports', user.uid)).catch(() => null),
+    ]);
+    return {
+      liked: Boolean(likeSnap && likeSnap.exists()),
+      reported: Boolean(repSnap && repSnap.exists()),
+    };
+  } catch {
+    return { liked: false, reported: false };
+  }
+}
+
+export async function toggleSocialPostLikeInFirestore(
+  postId: string,
+  userName: string,
+  shouldLike: boolean
+): Promise<boolean> {
+  const user = await ensureAnonymousAuth();
+  if (!user) return false;
+  const safeId = sanitizeId(postId);
+  const path = `posts/${safeId}/likes/${user.uid}`;
+  try {
+    const batch = writeBatch(firebaseDb);
+    const postRef = doc(firebaseDb, 'posts', safeId);
+    const likeRef = doc(firebaseDb, 'posts', safeId, 'likes', user.uid);
+    if (shouldLike) {
+      batch.set(likeRef, {
+        postId: safeId,
+        uid: user.uid,
+        userName: String(userName || 'Usuario').slice(0, 64),
+        createdAt: serverTimestamp(),
+      });
+      batch.update(postRef, {
+        likeCount: increment(1),
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      batch.delete(likeRef);
+      batch.update(postRef, {
+        likeCount: increment(-1),
+        updatedAt: serverTimestamp(),
+      });
+    }
+    await batch.commit();
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    return false;
+  }
+}
+
+export function subscribeSocialPostComments(
+  postId: string,
+  onComments: (comments: SocialPostComment[]) => void
+): Unsubscribe {
+  const uid = firebaseAuth.currentUser?.uid;
+  if (!uid) return () => {};
+  const safeId = sanitizeId(postId);
+  const path = `posts/${safeId}/comments`;
+  const q = query(
+    collection(firebaseDb, 'posts', safeId, 'comments'),
+    orderBy('createdAt', 'asc'),
+    limit(60)
+  );
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: SocialPostComment[] = [];
+      snap.forEach((docSnap) => {
+        const d = docSnap.data();
+        const createdMs =
+          d.createdAt && typeof d.createdAt.toMillis === 'function'
+            ? d.createdAt.toMillis()
+            : Date.now();
+        list.push({
+          id: String(d.id || docSnap.id),
+          postId: safeId,
+          authorUid: String(d.authorUid || ''),
+          authorId: String(d.authorId || ''),
+          authorName: String(d.authorName || 'Usuario').slice(0, 64),
+          authorAvatar: typeof d.authorAvatar === 'string' ? d.authorAvatar : '',
+          text: String(d.text || '').slice(0, 500),
+          createdAt: createdMs,
+        });
+      });
+      onComments(list);
+    },
+    (error) => {
+      handleFirestoreError(error, OperationType.LIST, path);
+    }
+  );
+}
+
+export async function addSocialPostCommentToFirestore(
+  postId: string,
+  comment: { id: string; authorId: string; authorName: string; authorAvatar?: string; text: string }
+): Promise<boolean> {
+  const cleanText = String(comment.text || '').trim().slice(0, 500);
+  if (!cleanText) return false;
+  const user = await ensureAnonymousAuth();
+  if (!user) return false;
+  const safePost = sanitizeId(postId);
+  const safeComment = sanitizeId(comment.id, `cm_${Date.now()}`);
+  const path = `posts/${safePost}/comments/${safeComment}`;
+  try {
+    const safeAvatar =
+      comment.authorAvatar && comment.authorAvatar.length <= 27500 ? comment.authorAvatar : '';
+    const batch = writeBatch(firebaseDb);
+    batch.set(doc(firebaseDb, 'posts', safePost, 'comments', safeComment), {
+      id: safeComment,
+      postId: safePost,
+      authorUid: user.uid,
+      authorId: sanitizeId(comment.authorId || user.uid),
+      authorName: String(comment.authorName || 'Usuario').trim().slice(0, 64) || 'Usuario',
+      authorAvatar: safeAvatar,
+      text: cleanText,
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(firebaseDb, 'posts', safePost), {
+      commentCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    return false;
+  }
+}
+
+export async function deleteSocialPostCommentFromFirestore(
+  postId: string,
+  commentId: string
+): Promise<boolean> {
+  const user = await ensureAnonymousAuth();
+  if (!user) return false;
+  const safePost = sanitizeId(postId);
+  const safeComment = sanitizeId(commentId);
+  const path = `posts/${safePost}/comments/${safeComment}`;
+  try {
+    const batch = writeBatch(firebaseDb);
+    batch.delete(doc(firebaseDb, 'posts', safePost, 'comments', safeComment));
+    batch.update(doc(firebaseDb, 'posts', safePost), {
+      commentCount: increment(-1),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+    return false;
+  }
+}
+
+export async function incrementSocialPostShareInFirestore(postId: string): Promise<boolean> {
+  const user = await ensureAnonymousAuth();
+  if (!user) return false;
+  const safePost = sanitizeId(postId);
+  const path = `posts/${safePost}`;
+  try {
+    await updateDoc(doc(firebaseDb, 'posts', safePost), {
+      shareCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+    return false;
+  }
+}
+
+export async function reportSocialPostInFirestore(
+  postId: string,
+  reporterName: string,
+  reason: SocialReportReason,
+  details = ''
+): Promise<'ok' | 'already' | 'local-only'> {
+  const user = await ensureAnonymousAuth();
+  if (!user) return 'local-only';
+  const safePost = sanitizeId(postId);
+  const path = `posts/${safePost}/reports/${user.uid}`;
+  try {
+    const repRef = doc(firebaseDb, 'posts', safePost, 'reports', user.uid);
+    const existing = await getDoc(repRef).catch(() => null);
+    if (existing && existing.exists()) return 'already';
+    const batch = writeBatch(firebaseDb);
+    batch.set(repRef, {
+      postId: safePost,
+      uid: user.uid,
+      reporterName: String(reporterName || 'Usuario').slice(0, 64),
+      reason,
+      details: String(details || '').trim().slice(0, 240),
+      createdAt: serverTimestamp(),
+    });
+    batch.update(doc(firebaseDb, 'posts', safePost), {
+      reportCount: increment(1),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return 'ok';
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+    return 'local-only';
+  }
+}
+
+export async function deleteSocialPostFromFirestore(postId: string): Promise<boolean> {
+  const user = await ensureAnonymousAuth();
+  if (!user) return false;
+  const safePost = sanitizeId(postId);
+  const path = `posts/${safePost}`;
+  try {
+    const chunksSnap = await getDocs(
+      query(collection(firebaseDb, 'posts', safePost, 'chunks'), where('postId', '==', safePost), limit(60))
+    ).catch(() => null);
+    const batch = writeBatch(firebaseDb);
+    if (chunksSnap && !chunksSnap.empty) {
+      chunksSnap.forEach((d) => batch.delete(d.ref));
+    }
+    batch.delete(doc(firebaseDb, 'posts', safePost));
+    await batch.commit();
+    postMediaCache.delete(safePost);
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+    return false;
+  }
+}
+

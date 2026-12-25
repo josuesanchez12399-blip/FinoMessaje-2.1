@@ -11,6 +11,7 @@ import {
   requestMediaPermission,
   requestMicAndCameraPermission,
   requestMicPermission,
+  requestNotificationPermission,
   type SinglePermStatus,
 } from '../services/permissions';
 
@@ -38,6 +39,7 @@ export const PermissionsPromptModal: React.FC<PermissionsPromptModalProps> = ({
     camera: 'default',
     microphone: 'default',
     media: 'default',
+    notifications: 'default',
   });
   const [busy, setBusy] = useState(false);
   const [attemptedAll, setAttemptedAll] = useState(false);
@@ -79,7 +81,8 @@ export const PermissionsPromptModal: React.FC<PermissionsPromptModalProps> = ({
   const hasDenied =
     perms.camera === 'denied' ||
     perms.microphone === 'denied' ||
-    perms.media === 'denied';
+    perms.media === 'denied' ||
+    perms.notifications === 'denied';
   const canDismiss = !mandatory || !hasPending || attemptedAll;
 
   const handleAllowAll = async () => {
@@ -89,23 +92,29 @@ export const PermissionsPromptModal: React.FC<PermissionsPromptModalProps> = ({
       const nativeAll = await requestAllNativePermissions();
       let next: AppPermissionsState;
       if (nativeAll) {
-        next = nativeAll;
+        const notifications =
+          nativeAll.notifications === 'granted'
+            ? 'granted'
+            : await requestNotificationPermission();
+        next = { ...nativeAll, notifications };
       } else {
         const { camera, microphone } = await requestMicAndCameraPermission();
         const media = await requestMediaPermission();
-        next = { camera, microphone, media };
+        const notifications = await requestNotificationPermission();
+        next = { camera, microphone, media, notifications };
       }
       setPerms(next);
 
       const deniedAny =
         next.camera === 'denied' ||
         next.microphone === 'denied' ||
-        next.media === 'denied';
+        next.media === 'denied' ||
+        next.notifications === 'denied';
 
       if (deniedAny) {
         onToast('Algunos permisos fueron bloqueados. Actívalos en Ajustes de la app.');
       } else {
-        onToast('Permisos activados correctamente');
+        onToast('Permisos y notificaciones activados correctamente');
         onFinish(next);
       }
     } finally {
@@ -120,6 +129,7 @@ export const PermissionsPromptModal: React.FC<PermissionsPromptModalProps> = ({
       if (key === 'camera') res = await requestCameraPermission();
       else if (key === 'microphone') res = await requestMicPermission();
       else if (key === 'media') res = await requestMediaPermission();
+      else if (key === 'notifications') res = await requestNotificationPermission();
 
       const latest = (await queryPermissionsStatus().catch(() => null)) || { ...perms, [key]: res };
       setPerms({ ...latest, [key]: res });
@@ -180,6 +190,17 @@ export const PermissionsPromptModal: React.FC<PermissionsPromptModalProps> = ({
         </svg>
       ),
     },
+    {
+      key: 'notifications',
+      title: 'Notificaciones',
+      desc: 'Alertas en la barra para mensajes, llamadas, videollamadas e invitaciones a juegos.',
+      icon: (
+        <svg viewBox="0 0 24 24" aria-hidden="true">
+          <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+          <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+        </svg>
+      ),
+    },
   ];
 
   return (
@@ -196,7 +217,7 @@ export const PermissionsPromptModal: React.FC<PermissionsPromptModalProps> = ({
           </div>
           <h2>{mandatory && hasPending ? 'Permisos obligatorios' : 'Activar permisos'}</h2>
           <p>
-            FinoMessage solo solicita cámara, micrófono y archivos multimedia para fotos y llamadas.
+            FinoMessage solicita cámara, micrófono, archivos y notificaciones para llamadas, mensajes y juegos.
           </p>
         </div>
 

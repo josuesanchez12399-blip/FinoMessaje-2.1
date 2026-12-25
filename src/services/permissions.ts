@@ -4,6 +4,7 @@ export interface AppPermissionsState {
   camera: SinglePermStatus;
   microphone: SinglePermStatus;
   media: SinglePermStatus;
+  notifications: SinglePermStatus;
 }
 
 export const STORAGE_PERMS_PROMPTED = 'finomessage_perms_prompted_v3';
@@ -72,17 +73,30 @@ function readNativePermissionsStatus(): AppPermissionsState | null {
       camera: norm(parsed.camera),
       microphone: norm(parsed.microphone),
       media: norm(parsed.media),
+      notifications:
+        parsed.notifications !== undefined
+          ? norm(parsed.notifications)
+          : getBrowserNotificationPermStatus(),
     };
   } catch {
     return null;
   }
 }
 
+export function getBrowserNotificationPermStatus(): SinglePermStatus {
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  const p = Notification.permission;
+  if (p === 'granted') return 'granted';
+  if (p === 'denied') return 'denied';
+  return 'default';
+}
+
 export function hasPendingDefaultPermissions(state: AppPermissionsState): boolean {
   return (
     state.camera === 'default' ||
     state.microphone === 'default' ||
-    state.media === 'default'
+    state.media === 'default' ||
+    state.notifications === 'default'
   );
 }
 
@@ -92,7 +106,7 @@ export function countGrantedPermissions(state: AppPermissionsState): {
   denied: number;
   pending: number;
 } {
-  const vals = [state.camera, state.microphone, state.media];
+  const vals = [state.camera, state.microphone, state.media, state.notifications];
   const supported = vals.filter((v) => v !== 'unsupported');
   return {
     granted: supported.filter((v) => v === 'granted').length,
@@ -124,6 +138,7 @@ export async function queryPermissionsStatus(): Promise<AppPermissionsState> {
     camera: 'default',
     microphone: 'default',
     media: 'default',
+    notifications: getBrowserNotificationPermStatus(),
   };
 
   if (typeof window === 'undefined') return result;
@@ -264,6 +279,23 @@ export async function requestMediaPermission(): Promise<SinglePermStatus> {
   return 'granted';
 }
 
+export async function requestNotificationPermission(): Promise<SinglePermStatus> {
+  const nativeRes = await requestSingleNativePermission('notifications');
+  if (nativeRes) return nativeRes;
+
+  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
+  try {
+    if (Notification.permission === 'granted') return 'granted';
+    const res = await Notification.requestPermission();
+    await registerFinoServiceWorker();
+    if (res === 'granted') return 'granted';
+    if (res === 'denied') return 'denied';
+    return 'default';
+  } catch {
+    return getBrowserNotificationPermStatus();
+  }
+}
+
 export async function requestMicAndCameraPermission(): Promise<{
   camera: SinglePermStatus;
   microphone: SinglePermStatus;
@@ -297,11 +329,12 @@ export interface BackgroundNotificationOptions {
   room?: string;
   icon?: string;
   force?: boolean;
+  requireInteraction?: boolean;
+  vibrate?: number[];
 }
 
 /**
- * Displays a notification only if the user already granted browser notifications;
- * never prompts for notification permission.
+ * Displays a notification in the OS / Android notification bar if granted.
  */
 export async function showBackgroundNotification(opts: BackgroundNotificationOptions): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
@@ -316,7 +349,8 @@ export async function showBackgroundNotification(opts: BackgroundNotificationOpt
     badge: APP_ICON_URL,
     tag: opts.tag || (opts.room ? `fino_msg_${opts.room}` : 'fino_msg'),
     renotify: true,
-    vibrate: [120, 60, 120],
+    requireInteraction: Boolean(opts.requireInteraction),
+    vibrate: opts.vibrate || [160, 70, 160],
     data: { room: opts.room || '' },
   };
 
