@@ -1,0 +1,8 @@
+{
+  "appId": "com.finomessage.app",
+  "appName": "FinoMessage",
+  "webDir": "dist",
+  "server": {
+    "androidScheme": "https"
+  }
+}

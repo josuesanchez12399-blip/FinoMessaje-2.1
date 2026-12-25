@@ -1,6 +1,8 @@
 name: Crear APK desde ZIP
 
 on:
+  push:
+    branches: [ main ]
   workflow_dispatch:
 
 jobs:
@@ -10,9 +12,9 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Descomprimir ZIP si existe
+      - name: Descomprimir ZIP solo si falta package.json
         run: |
-          if ls *.zip 1> /dev/null 2>&1; then
+          if [ ! -f "package.json" ] && ls *.zip 1> /dev/null 2>&1; then
             unzip -o "*.zip"
           fi
 
@@ -32,14 +34,18 @@ jobs:
           npm install
           npm run build
 
-      - name: Empaquetar y compilar APK
+      - name: Empaquetar y compilar APK con permisos e icono
         run: |
-          if [ ! -d "android" ]; then
-            npm install @capacitor/core @capacitor/cli @capacitor/android
+          npm install @capacitor/core @capacitor/cli @capacitor/android
+          if [ ! -f "capacitor.config.json" ] && [ ! -f "capacitor.config.ts" ]; then
             npx cap init "FinoMessage" "com.finomessage.app" --web-dir=dist || true
+          fi
+          if [ ! -d "android" ]; then
             npx cap add android
           fi
           npx cap sync android
+          python3 -m pip install --quiet pillow || true
+          python3 scripts/configure-android-native.py android
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug
