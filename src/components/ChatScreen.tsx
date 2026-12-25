@@ -23,6 +23,7 @@ import {
 } from '../utils/media';
 import { playGiftUnwrapSound } from '../utils/gameAudio';
 import { MiniAvatar } from './Avatar';
+import { VerifiedBadge } from './VerifiedBadge';
 import { getMiniGameTitle } from './MiniGamesModal';
 
 interface ChatScreenProps {
@@ -679,7 +680,25 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                 }}
               >
                 <div className="room-title-row">
-                  <h2 className="room-name">{roomTitle || `#${currentRoom}`}</h2>
+                  <h2
+                    className="room-name"
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                  >
+                    <span>{roomTitle || `#${currentRoom}`}</span>
+                    {(() => {
+                      const titleLow = (roomTitle || '').trim().toLowerCase();
+                      const match = Array.from(peerProfiles.values()).find(
+                        (p) => (p.name || '').trim().toLowerCase() === titleLow
+                      );
+                      return match && (match.isVerified || match.isCreator) ? (
+                        <VerifiedBadge
+                          isVerified={match.isVerified}
+                          isCreator={match.isCreator}
+                          size={16}
+                        />
+                      ) : null;
+                    })()}
+                  </h2>
                 </div>
                 <div className="room-status">
                   <span className={`status-dot${peerStatusOnline ? ' online' : ''}`} />
@@ -1473,7 +1492,17 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
                   msg.senderName.trim()[0]?.toUpperCase() || 'U'
                 )}
               </span>
-              <span className="msg-sender">{msg.senderName}</span>
+              <span
+                className="msg-sender"
+                style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+              >
+                <span>{msg.senderName}</span>
+                <VerifiedBadge
+                  isVerified={senderProfile?.isVerified}
+                  isCreator={senderProfile?.isCreator}
+                  size={13}
+                />
+              </span>
             </div>
           )}
 

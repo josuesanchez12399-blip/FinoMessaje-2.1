@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@types/three": "^0.188.0",
+    "firebase": "^13.5.1",
     "gun": "^0.2020.1240",
     "mqtt": "^5.10.3",
     "peerjs": "^1.5.4",
@@ -19,10 +20,12 @@
     "three": "^0.188.0"
   },
   "devDependencies": {
+    "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@tailwindcss/vite": "^4.1.4",
     "@types/react": "^19.0.10",
     "@types/react-dom": "^19.0.4",
     "@vitejs/plugin-react": "^4.3.4",
+    "eslint": "^10.17.0",
     "tailwindcss": "^4.1.4",
     "typescript": "^5.8.2",
     "vite": "^6.2.0"

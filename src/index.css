@@ -7420,3 +7420,269 @@ body[data-theme="light"] .fino-perm-btn.granted {
   object-fit: cover;
   transform: scale(1.06);
 }
+
+/* =====================================================================
+   Verified & Creator Badges, GPU-Accelerated Avatar Rings & Admin Panel
+   ===================================================================== */
+@keyframes finoRingSpinGpu {
+  from {
+    transform: rotate(0deg) translateZ(0);
+  }
+  to {
+    transform: rotate(360deg) translateZ(0);
+  }
+}
+
+@keyframes finoBadgeShimmerGpu {
+  0%, 100% {
+    opacity: 0.92;
+    transform: scale(1) translateZ(0);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.05) translateZ(0);
+  }
+}
+
+.fino-vbadge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  line-height: 0;
+  vertical-align: middle;
+  will-change: transform, opacity;
+}
+.fino-vbadge.is-creator {
+  animation: finoBadgeShimmerGpu 3.4s ease-in-out infinite;
+}
+
+.mini-avatar-wrap.fino-verified-ring,
+.mini-avatar-wrap.fino-creator-ring,
+.profile-avatar-wrap.fino-verified-ring,
+.profile-avatar-wrap.fino-creator-ring {
+  position: relative;
+  padding: 2.5px !important;
+  border-radius: 50%;
+  overflow: visible;
+  isolation: isolate;
+}
+.profile-avatar-wrap.fino-verified-ring,
+.profile-avatar-wrap.fino-creator-ring {
+  padding: 3.5px !important;
+}
+
+.fino-ring-spinner {
+  position: absolute;
+  inset: -1.5px;
+  border-radius: 50%;
+  z-index: 0;
+  pointer-events: none;
+  will-change: transform, opacity;
+  animation: finoRingSpinGpu 4.2s linear infinite;
+  opacity: 0.95;
+}
+.fino-ring-spinner.lg {
+  inset: -2px;
+  animation-duration: 5.2s;
+}
+
+.fino-verified-ring > .fino-ring-spinner {
+  background: conic-gradient(
+    from 0deg,
+    #38bdf8,
+    #0ea5e9,
+    #2563eb,
+    #67e8f9,
+    #38bdf8
+  );
+  box-shadow: 0 0 12px rgba(56, 189, 248, 0.38);
+}
+
+.fino-creator-ring > .fino-ring-spinner {
+  background: conic-gradient(
+    from 0deg,
+    #fde047,
+    #f59e0b,
+    #fb7185,
+    #fbbf24,
+    #fde047
+  );
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.48);
+}
+
+.mini-avatar-wrap.fino-verified-ring > .mini-avatar-circle,
+.mini-avatar-wrap.fino-creator-ring > .mini-avatar-circle,
+.profile-avatar-wrap.fino-verified-ring > .profile-avatar-frame,
+.profile-avatar-wrap.fino-creator-ring > .profile-avatar-frame {
+  position: relative;
+  z-index: 1;
+  border: 2px solid #09090b !important;
+}
+
+body.no-anim .fino-ring-spinner,
+body.no-anim .fino-vbadge.is-creator {
+  animation: none !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  .fino-ring-spinner,
+  .fino-vbadge.is-creator {
+    animation: none !important;
+  }
+}
+
+/* Enhanced Verified & Creator Profile Card */
+.profile-preview-box.is-verified {
+  border: 1px solid rgba(56, 189, 248, 0.36);
+  background:
+    radial-gradient(circle at top right, rgba(56, 189, 248, 0.16), transparent 58%),
+    linear-gradient(165deg, rgba(14, 165, 233, 0.08), rgba(10, 10, 14, 0.92));
+  box-shadow: 0 16px 42px rgba(14, 165, 233, 0.14);
+}
+.profile-preview-box.is-creator {
+  border: 1px solid rgba(251, 191, 36, 0.44);
+  background:
+    radial-gradient(circle at top right, rgba(251, 191, 36, 0.2), transparent 60%),
+    linear-gradient(165deg, rgba(245, 158, 11, 0.1), rgba(10, 10, 14, 0.94));
+  box-shadow: 0 18px 46px rgba(245, 158, 11, 0.18);
+}
+
+.fino-verified-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 11px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  margin-top: 2px;
+}
+.fino-verified-pill.is-verified {
+  color: #7dd3fc;
+  background: rgba(14, 165, 233, 0.16);
+  border: 1px solid rgba(56, 189, 248, 0.38);
+}
+.fino-verified-pill.is-creator {
+  color: #fde68a;
+  background: rgba(245, 158, 11, 0.18);
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+
+/* Secret Creator Key Modal & Verified Admin Panel */
+.fino-creator-key-card {
+  max-width: 390px;
+}
+.fino-creator-key-sub {
+  margin: 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--text-secondary);
+}
+
+.fino-vadmin-card {
+  max-width: 460px;
+  max-height: 86dvh;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.fino-vadmin-caption {
+  margin: 2px 0 0;
+  font-size: 0.74rem;
+  color: var(--text-secondary);
+}
+.fino-vadmin-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  max-height: 54dvh;
+  padding-right: 2px;
+  contain: content;
+}
+.fino-vadmin-empty {
+  text-align: center;
+  padding: 28px 16px;
+  font-size: 0.84rem;
+  color: var(--text-secondary);
+}
+.fino-vadmin-row {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 10px 12px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  contain: layout style;
+}
+.fino-vadmin-row.is-verified {
+  border-color: rgba(56, 189, 248, 0.3);
+  background: rgba(14, 165, 233, 0.06);
+}
+.fino-vadmin-info {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.fino-vadmin-name-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+.fino-vadmin-name {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fino-vadmin-sub {
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.fino-gpu-switch {
+  position: relative;
+  width: 46px;
+  height: 26px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  padding: 0;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+.fino-gpu-switch:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.fino-gpu-switch.on {
+  background: #0ea5e9;
+  border-color: #38bdf8;
+}
+.fino-gpu-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+  transform: translate3d(0, 0, 0);
+  transition: transform 0.2s cubic-bezier(0.2, 0.9, 0.2, 1);
+  will-change: transform;
+}
+.fino-gpu-switch.on .fino-gpu-switch-thumb {
+  transform: translate3d(20px, 0, 0);
+}
+

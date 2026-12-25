@@ -11,6 +11,8 @@ import type {
 } from '../types';
 import { CLIENT_ID, computeDmRoomCode, formatChatTimeShort, sanitizeRoom } from '../utils/media';
 import { MiniAvatar } from './Avatar';
+import { VerifiedBadge } from './VerifiedBadge';
+import { SECRET_TAP_COUNT, SECRET_TAP_WINDOW_MS } from '../config/creator';
 
 interface EntryHubProps {
   active: boolean;
@@ -40,6 +42,8 @@ interface EntryHubProps {
   onOpenFavorites: () => void;
   onToggleHidePou?: () => void;
   onOpenWorkshop?: () => void;
+  onOpenCreatorSecret?: () => void;
+  onOpenVerifiedPanel?: () => void;
   activeIconPack?: WorkshopIconPackItem | null;
   pendingMailCount?: number;
   onOpenMail?: () => void;
@@ -101,6 +105,8 @@ export const EntryHub: React.FC<EntryHubProps> = ({
   onOpenFavorites,
   onToggleHidePou,
   onOpenWorkshop,
+  onOpenCreatorSecret,
+  onOpenVerifiedPanel,
   activeIconPack = null,
   pendingMailCount = 0,
   onOpenMail,
@@ -123,6 +129,27 @@ export const EntryHub: React.FC<EntryHubProps> = ({
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmDelStatusId, setConfirmDelStatusId] = useState<string | null>(null);
   const menuWrapRef = useRef<HTMLDivElement | null>(null);
+  const secretTapRef = useRef<{ count: number; lastTs: number }>({ count: 0, lastTs: 0 });
+
+  const handleBrandTap = () => {
+    if (!onOpenCreatorSecret) return;
+    const now = Date.now();
+    if (now - secretTapRef.current.lastTs > SECRET_TAP_WINDOW_MS) {
+      secretTapRef.current = { count: 1, lastTs: now };
+      return;
+    }
+    const nextCount = secretTapRef.current.count + 1;
+    secretTapRef.current = { count: nextCount, lastTs: now };
+    if (nextCount >= SECRET_TAP_COUNT) {
+      secretTapRef.current = { count: 0, lastTs: 0 };
+      try {
+        navigator.vibrate?.(25);
+      } catch {
+        // ignore
+      }
+      onOpenCreatorSecret();
+    }
+  };
 
   const switchTab = (next: 'chats' | 'statuses' | 'contacts' | 'rooms') => {
     if (next === activeTab) return;
@@ -338,7 +365,12 @@ export const EntryHub: React.FC<EntryHubProps> = ({
       {/* FinoMessage Clean Editorial Header */}
       <header className="wa-topbar fino-topbar">
         <div className="wa-topbar-left">
-          <h1 key={headerTitle} className="wa-brand-wordmark fino-brand-wordmark fino-title-swap">
+          <h1
+            key={headerTitle}
+            className="wa-brand-wordmark fino-brand-wordmark fino-title-swap"
+            onClick={handleBrandTap}
+            style={{ cursor: 'pointer', userSelect: 'none' }}
+          >
             {headerTitle}
           </h1>
           <span className="fino-brand-rule" aria-hidden="true" />
@@ -448,8 +480,31 @@ export const EntryHub: React.FC<EntryHubProps> = ({
                     onOpenMyProfile();
                   }}
                 >
-                  <span>Mi perfil</span>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                    Mi perfil
+                    <VerifiedBadge
+                      isVerified={myProfile.isVerified}
+                      isCreator={myProfile.isCreator}
+                      size={14}
+                    />
+                  </span>
                 </button>
+                {myProfile.isCreator && onOpenVerifiedPanel && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wa-dropdown-item"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenVerifiedPanel();
+                    }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                      Panel de Verificados
+                      <VerifiedBadge isCreator isVerified size={14} />
+                    </span>
+                  </button>
+                )}
                 <button
                   type="button"
                   role="menuitem"
@@ -707,7 +762,21 @@ export const EntryHub: React.FC<EntryHubProps> = ({
 
                     <div className="wa-chat-body">
                       <div className="wa-chat-top">
-                        <span className="wa-chat-name">{it.title}</span>
+                        <span
+                          className="wa-chat-name"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}
+                        >
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {it.title}
+                          </span>
+                          {it.type === 'dm' && it.peerObj && (
+                            <VerifiedBadge
+                              isVerified={it.peerObj.isVerified}
+                              isCreator={it.peerObj.isCreator}
+                              size={15}
+                            />
+                          )}
+                        </span>
                         <span className="wa-chat-time fino-time-badge">
                           {formatChatTimeShort(it.lastTs)}
                         </span>
@@ -974,7 +1043,19 @@ export const EntryHub: React.FC<EntryHubProps> = ({
                     </div>
                     <div className="wa-chat-body">
                       <div className="wa-chat-top">
-                        <span className="wa-chat-name">{c.name || 'Amigo'}</span>
+                        <span
+                          className="wa-chat-name"
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}
+                        >
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {c.name || 'Amigo'}
+                          </span>
+                          <VerifiedBadge
+                            isVerified={c.isVerified}
+                            isCreator={c.isCreator}
+                            size={15}
+                          />
+                        </span>
                       </div>
                       <div className="wa-chat-sub">{sub}</div>
                     </div>

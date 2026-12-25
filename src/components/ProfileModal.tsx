@@ -3,6 +3,7 @@ import type { BannerMode, FramePreset, ProfileData } from '../types';
 import { FinoDB } from '../services/finoDb';
 import { dataUrlToBlobUrl, readAnimatedOrStaticImage, readFileAsDataUrl } from '../utils/media';
 import { ProfileAvatar } from './Avatar';
+import { VerifiedBadge } from './VerifiedBadge';
 
 interface ProfileModalProps {
   open: boolean;
@@ -19,6 +20,7 @@ interface ProfileModalProps {
   onUpdateActivity: (patch: Partial<ProfileData>, toastMsg?: string) => void;
   onToggleFriend: (profile: ProfileData) => void;
   onOpenDirectChat: (cid: string, name: string) => void;
+  onOpenVerifiedPanel?: () => void;
   onDeleteAccount?: () => void;
   onToast: (msg: string) => void;
 }
@@ -50,6 +52,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
   onUpdateActivity,
   onToggleFriend,
   onOpenDirectChat,
+  onOpenVerifiedPanel,
   onDeleteAccount,
   onToast,
 }) => {
@@ -270,7 +273,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
         </div>
 
         {/* Profile Preview Box */}
-        <div className="profile-preview-box">
+        <div
+          className={`profile-preview-box${
+            activeProfile.isCreator
+              ? ' is-creator'
+              : activeProfile.isVerified
+                ? ' is-verified'
+                : ''
+          }`}
+        >
           <div className={bannerClass} style={bannerStyle}>
             {activeBannerIsVideo && (
               <video
@@ -289,12 +300,48 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({
               videoUrl={resolvedAvatarVideoUrl}
               pauseVideos={pauseVideos}
             />
-            <h3 style={{ fontFamily: 'var(--font-serif)', fontSize: '1.2rem' }}>
-              {activeProfile.name || 'Usuario'}
+            <h3
+              style={{
+                fontFamily: 'var(--font-serif)',
+                fontSize: '1.22rem',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+                flexWrap: 'wrap',
+              }}
+            >
+              <span>{activeProfile.name || 'Usuario'}</span>
+              <VerifiedBadge
+                isVerified={activeProfile.isVerified}
+                isCreator={activeProfile.isCreator}
+                size={18}
+              />
             </h3>
+            {(activeProfile.isCreator || activeProfile.isVerified) && (
+              <span
+                className={`fino-verified-pill${
+                  activeProfile.isCreator ? ' is-creator' : ' is-verified'
+                }`}
+              >
+                {activeProfile.isCreator
+                  ? 'Creador Oficial · FinoMessage'
+                  : 'Cuenta Oficial Verificada'}
+              </span>
+            )}
             <p style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', lineHeight: 1.4 }}>
               {activeProfile.bio || 'Disponible en FinoMessage'}
             </p>
+            {isOwn && activeProfile.isCreator && onOpenVerifiedPanel && (
+              <button
+                type="button"
+                className="btn-glass-action primary"
+                style={{ marginTop: 8, width: '100%' }}
+                onClick={onOpenVerifiedPanel}
+              >
+                Panel de Verificados
+              </button>
+            )}
           </div>
         </div>
 

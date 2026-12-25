@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { MediaConnection } from 'peerjs';
 import type {
   AppMailRequest,
@@ -82,6 +82,18 @@ import {
   STORAGE_PERMS_PROMPTED,
 } from './services/permissions';
 import {
+  type CloudUserRecord,
+  ensureAnonymousAuth,
+  readCachedCloudUsers,
+  subscribeAuthReady,
+  subscribeCloudUsers,
+  syncOwnProfileToFirestore,
+  testFirestoreConnection,
+  toggleUserVerifiedInFirestore,
+  unlockCreatorInFirestore,
+  writeCachedCloudUsers,
+} from './services/firebaseClient';
+import {
   type GreenScreenBgId,
   type VideoFilterId,
   VideoFilterProcessor,
@@ -131,6 +143,9 @@ import {
   STICKER_PACK_COOLDOWN_MS,
   THEME_COOLDOWN_MS,
 } from './utils/workshopDefaults';
+
+const CreatorKeyModal = lazy(() => import('./components/CreatorKeyModal'));
+const VerifiedAdminPanelModal = lazy(() => import('./components/VerifiedAdminPanelModal'));
 
 const STORAGE_USERS_RESET_KEY = 'fino_users_wiped_v3';
 
@@ -398,6 +413,115 @@ export function App() {
       cancelled = true;
     };
   }, [hydrated, introDone, profileSetupRequired]);
+
+  // Firebase Anonymous Auth + Hybrid Offline/Online Verified Users Sync
+  const [firebaseAuthReady, setFirebaseAuthReady] = useState(false);
+  const [firebaseUid, setFirebaseUid] = useState<string | null>(null);
+  const [cloudUsers, setCloudUsers] = useState<CloudUserRecord[]>(() => readCachedCloudUsers());
+  const [creatorKeyModalOpen, setCreatorKeyModalOpen] = useState(false);
+  const [verifiedPanelOpen, setVerifiedPanelOpen] = useState(false);
+  const [verifiedBusyUid, setVerifiedBusyUid] = useState<string | null>(null);
+  const myCloudDocExistsRef = useRef(false);
+
+  useEffect(() => {
+    void testFirestoreConnection();
+    const unsubAuth = subscribeAuthReady((user, ready) => {
+      setFirebaseAuthReady(ready);
+      setFirebaseUid(user?.uid || null);
+    });
+    void ensureAnonymousAuth();
+    return () => {
+      unsubAuth();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!firebaseAuthReady || !firebaseUid) return;
+    const unsubUsers = subscribeCloudUsers((list) => {
+      setCloudUsers(list);
+      const byClientId = new Map<string, CloudUserRecord>();
+      for (const u of list) {
+        if (u.clientId) byClientId.set(u.clientId, u);
+      }
+      const ownCloud = list.find((u) => u.uid === firebaseUid);
+      if (ownCloud) {
+        myCloudDocExistsRef.current = true;
+        setMyProfile((prev) => {
+          if (
+            prev.isVerified === ownCloud.isVerified &&
+            prev.isCreator === ownCloud.isCreator &&
+            prev.firebaseUid === ownCloud.uid
+          ) {
+            return prev;
+          }
+          const next: ProfileData = {
+            ...prev,
+            isVerified: Boolean(ownCloud.isVerified || prev.isCreator),
+            isCreator: Boolean(ownCloud.isCreator || prev.isCreator),
+            firebaseUid: ownCloud.uid,
+          };
+          FinoDB.setKV('my_profile_v2', next);
+          return next;
+        });
+      }
+
+      if (byClientId.size > 0) {
+        setPeerProfiles((prev) => {
+          let changed = false;
+          const next = new Map(prev);
+          byClientId.forEach((cloudRec, cid) => {
+            const cur = next.get(cid);
+            if (!cur) return;
+            if (cur.isVerified !== cloudRec.isVerified || cur.isCreator !== cloudRec.isCreator) {
+              changed = true;
+              next.set(cid, {
+                ...cur,
+                isVerified: cloudRec.isVerified,
+                isCreator: cloudRec.isCreator,
+                firebaseUid: cloudRec.uid,
+              });
+            }
+          });
+          return changed ? next : prev;
+        });
+
+        setFriendsList((prev) => {
+          let changed = false;
+          const next = prev.map((f) => {
+            const cloudRec = byClientId.get(f.id) || byClientId.get(f.clientId);
+            if (!cloudRec) return f;
+            if (f.isVerified !== cloudRec.isVerified || f.isCreator !== cloudRec.isCreator) {
+              changed = true;
+              return {
+                ...f,
+                isVerified: cloudRec.isVerified,
+                isCreator: cloudRec.isCreator,
+                firebaseUid: cloudRec.uid,
+              };
+            }
+            return f;
+          });
+          if (changed) {
+            FinoDB.setKV('friends_list_v1', next);
+            return next;
+          }
+          return prev;
+        });
+      }
+    });
+    return () => {
+      unsubUsers();
+    };
+  }, [firebaseAuthReady, firebaseUid]);
+
+  // Also ensure own completed profile is mirrored into Firestore once authenticated
+  useEffect(() => {
+    if (!hydrated || !firebaseAuthReady || !firebaseUid || !myProfile.profileCompleted) return;
+    if (myCloudDocExistsRef.current) return;
+    void syncOwnProfileToFirestore(myProfile, CLIENT_ID, false).then((ok) => {
+      if (ok) myCloudDocExistsRef.current = true;
+    });
+  }, [hydrated, firebaseAuthReady, firebaseUid, myProfile.profileCompleted, myProfile.name]);
   const [videoFilter, setVideoFilter] = useState<VideoFilterId>('none');
   const [greenBg, setGreenBg] = useState<GreenScreenBgId>('oled');
   const [greenSensitivity, setGreenSensitivity] = useState<number>(0.55);
@@ -2117,6 +2241,9 @@ export function App() {
         // ignore
       }
       FinoDB.setKV('my_profile_v2', merged);
+      void syncOwnProfileToFirestore(merged, CLIENT_ID, myCloudDocExistsRef.current).then((ok) => {
+        if (ok) myCloudDocExistsRef.current = true;
+      });
       transportRef.current?.broadcastProfile(true);
       transportRef.current?.publishDirectoryCard({
         clientId: CLIENT_ID,
@@ -2136,6 +2263,89 @@ export function App() {
       });
       setProfileModal({ open: false, isOwn: true, peerProfile: null });
       showToast('Perfil creado y guardado');
+    },
+    [showToast]
+  );
+
+  const handleUnlockCreator = useCallback(
+    async (masterKey: string) => {
+      const current = myProfileRef.current;
+      const promoted: ProfileData = {
+        ...current,
+        isCreator: true,
+        isVerified: true,
+        firebaseUid: firebaseUid || current.firebaseUid,
+      };
+      setMyProfile(promoted);
+      FinoDB.setKV('my_profile_v2', promoted);
+
+      const syncResult = await unlockCreatorInFirestore(
+        masterKey,
+        promoted,
+        CLIENT_ID,
+        myCloudDocExistsRef.current
+      );
+      if (syncResult === 'synced') {
+        myCloudDocExistsRef.current = true;
+        showToast('Rango de Creador Oficial activado en la nube y en caché local');
+      } else if (syncResult === 'local-only') {
+        showToast('Rango de Creador activado localmente (se sincronizará al conectar Firebase)');
+      }
+      setVerifiedPanelOpen(true);
+    },
+    [firebaseUid, showToast]
+  );
+
+  const handleToggleUserVerified = useCallback(
+    async (target: CloudUserRecord, nextValue: boolean) => {
+      if (!myProfileRef.current.isCreator) return;
+      setVerifiedBusyUid(target.uid);
+      try {
+        // Optimistic update + offline cache
+        setCloudUsers((prev) => {
+          const updated = prev.map((u) =>
+            u.uid === target.uid ? { ...u, isVerified: nextValue } : u
+          );
+          writeCachedCloudUsers(updated);
+          return updated;
+        });
+        setPeerProfiles((prev) => {
+          const cur = prev.get(target.clientId);
+          if (!cur) return prev;
+          const next = new Map(prev);
+          next.set(target.clientId, { ...cur, isVerified: nextValue });
+          return next;
+        });
+        setFriendsList((prev) => {
+          let changed = false;
+          const next = prev.map((f) => {
+            if (f.id === target.clientId || f.clientId === target.clientId) {
+              changed = true;
+              return { ...f, isVerified: nextValue };
+            }
+            return f;
+          });
+          if (changed) FinoDB.setKV('friends_list_v1', next);
+          return changed ? next : prev;
+        });
+
+        const synced = await toggleUserVerifiedInFirestore(target.uid, nextValue);
+        if (synced) {
+          showToast(
+            nextValue
+              ? `${target.name} ahora está verificado ✓`
+              : `Verificación removida de ${target.name}`
+          );
+        } else {
+          showToast(
+            nextValue
+              ? `${target.name} verificado en caché local`
+              : `Verificación quitada en caché local`
+          );
+        }
+      } finally {
+        setVerifiedBusyUid(null);
+      }
     },
     [showToast]
   );
@@ -4624,6 +4834,8 @@ export function App() {
               transportRef.current?.ensureDirectoryMqtt(buildDirectoryCardPayload(), false);
             }
           }}
+          onOpenCreatorSecret={() => setCreatorKeyModalOpen(true)}
+          onOpenVerifiedPanel={() => setVerifiedPanelOpen(true)}
           activeIconPack={activeWorkshopIconPack}
           pendingMailCount={mailRequests.filter((r) => r.status === 'pending').length}
           onOpenMail={() => {
@@ -4797,6 +5009,10 @@ export function App() {
         onUpdateActivity={handleUpdateActivity}
         onToggleFriend={(p) => handleToggleFriend(p)}
         onOpenDirectChat={openDirectChatWithPeer}
+        onOpenVerifiedPanel={() => {
+          setProfileModal((p) => ({ ...p, open: false }));
+          setVerifiedPanelOpen(true);
+        }}
         onDeleteAccount={handleDeleteAccount}
         onToast={showToast}
       />
@@ -5424,6 +5640,31 @@ export function App() {
         }}
         onToast={showToast}
       />
+
+      {/* Lazy-Loaded Secret Creator Key Modal */}
+      {creatorKeyModalOpen && (
+        <Suspense fallback={null}>
+          <CreatorKeyModal
+            open={creatorKeyModalOpen}
+            onClose={() => setCreatorKeyModalOpen(false)}
+            onUnlock={handleUnlockCreator}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Verified Admin Panel (Creator Only) */}
+      {verifiedPanelOpen && myProfile.isCreator && (
+        <Suspense fallback={null}>
+          <VerifiedAdminPanelModal
+            open={verifiedPanelOpen}
+            users={cloudUsers}
+            isOnline={isOnline}
+            busyUid={verifiedBusyUid}
+            onClose={() => setVerifiedPanelOpen(false)}
+            onToggleVerified={handleToggleUserVerified}
+          />
+        </Suspense>
+      )}
 
       {/* App Launch Intro Splash */}
       {!introDone && (

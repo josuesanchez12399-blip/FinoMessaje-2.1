@@ -1,0 +1,188 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Public passwordless FinoMessage user profile (no email or phone PII).",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Anonymous Auth UID matching document ID.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "clientId": {
+          "type": "string",
+          "description": "Local FinoMessage client identifier used for peer/room matching.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "description": "Display username chosen by the user.",
+          "minLength": 2,
+          "maxLength": 28
+        },
+        "nameLower": {
+          "type": "string",
+          "description": "Lowercase normalized username for case-insensitive search.",
+          "minLength": 2,
+          "maxLength": 28
+        },
+        "bio": {
+          "type": "string",
+          "description": "Short user bio or status text.",
+          "maxLength": 120
+        },
+        "avatarUrl": {
+          "type": "string",
+          "description": "Compact avatar data URI or URL (kept small for Firestore doc limits).",
+          "maxLength": 60000
+        },
+        "framePreset": {
+          "type": "string",
+          "description": "Selected avatar frame preset.",
+          "enum": ["none", "silver", "crystal", "gold", "crown", "neon", "custom"]
+        },
+        "isVerified": {
+          "type": "boolean",
+          "description": "Whether the account holds the official verified badge. Defaults to false."
+        },
+        "isCreator": {
+          "type": "boolean",
+          "description": "Whether the account holds Creator privileges. Defaults to false."
+        },
+        "online": {
+          "type": "boolean",
+          "description": "Last published online presence state."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of initial profile creation (immutable)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest profile update."
+        }
+      },
+      "required": ["uid", "clientId", "name", "nameLower", "isVerified", "isCreator", "createdAt", "updatedAt"]
+    },
+    "CreatorClaim": {
+      "title": "CreatorClaim",
+      "description": "Immutable creator elevation record created only with the valid master key proof.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Authenticated Firebase UID promoted to creator.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "keyHash": {
+          "type": "string",
+          "description": "SHA-256 hex digest matching the creator master key.",
+          "maxLength": 64,
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when creator status was unlocked."
+        }
+      },
+      "required": ["uid", "keyHash", "createdAt"]
+    },
+    "ChatRoom": {
+      "title": "ChatRoom",
+      "description": "Synced chat room metadata used as the parent document for room messages.",
+      "type": "object",
+      "properties": {
+        "roomId": {
+          "type": "string",
+          "description": "Sanitized room identifier.",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Room display title.",
+          "maxLength": 80
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of the user who registered the room.",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["roomId", "createdBy", "createdAt", "updatedAt"]
+    },
+    "RoomMessage": {
+      "title": "RoomMessage",
+      "description": "Individual chat message synced via Firestore with offline persistence.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "roomId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderClientId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "senderName": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "text": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "roomId", "senderUid", "senderClientId", "senderName", "text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Public passwordless user profiles with server-protected isVerified and isCreator flags."
+    },
+    "/creators/{creatorId}": {
+      "schema": { "$ref": "#/entities/CreatorClaim" },
+      "description": "Private creator privilege proofs gated by SHA-256 master key verification."
+    },
+    "/rooms/{roomId}": {
+      "schema": { "$ref": "#/entities/ChatRoom" },
+      "description": "Chat room headers synced across online/offline sessions."
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/RoomMessage" },
+      "description": "Lightweight text messages synced via Firestore offline cache."
+    }
+  }
+}

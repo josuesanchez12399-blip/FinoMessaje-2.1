@@ -109,6 +109,9 @@ export interface ProfileData {
   isMe?: boolean;
   isOnlineDir?: boolean;
   profileCompleted?: boolean;
+  isVerified?: boolean;
+  isCreator?: boolean;
+  firebaseUid?: string;
 }
 
 export interface ReplyInfo {
@@ -203,6 +206,9 @@ export interface FriendEntry {
   game: GameActivity;
   stats: ProfileStats;
   addedAt: number;
+  isVerified?: boolean;
+  isCreator?: boolean;
+  firebaseUid?: string;
 }
 
 export interface GroupMember {
@@ -673,5 +679,7 @@ export function createDefaultProfile(name = 'Usuario'): ProfileData {
     game: { name: '', packageName: '', autoDetected: false, manual: false },
     stats: { messages: 0, stickers: 0, rooms: 0, friends: 0 },
     joinedRooms: [],
+    isVerified: false,
+    isCreator: false,
   };
 }

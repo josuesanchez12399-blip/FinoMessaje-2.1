@@ -12,6 +12,8 @@ interface AvatarLike {
   customFrameStyle?: 'solid' | 'double' | 'dashed';
   customFrameWidth?: string;
   customFrameImg?: string;
+  isVerified?: boolean;
+  isCreator?: boolean;
 }
 
 function getFrameClass(profile: AvatarLike): string {
@@ -20,6 +22,12 @@ function getFrameClass(profile: AvatarLike): string {
     return profile.customFrameImg ? 'frame-none' : 'frame-custom-style';
   }
   return `frame-${preset}`;
+}
+
+function getVerifiedRingClass(profile: AvatarLike): string {
+  if (profile.isCreator) return ' fino-creator-ring';
+  if (profile.isVerified) return ' fino-verified-ring';
+  return '';
 }
 
 function getFrameVars(profile: AvatarLike): React.CSSProperties | undefined {
@@ -39,15 +47,19 @@ export const MiniAvatar: React.FC<{
   videoUrl?: string;
   pauseVideos?: boolean;
   innerBorderNone?: boolean;
-}> = ({ profile, size = 34, videoUrl, pauseVideos = false, innerBorderNone = false }) => {
+}> = React.memo(({ profile, size = 34, videoUrl, pauseVideos = false, innerBorderNone = false }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const initial = (profile.name || 'F').trim()[0]?.toUpperCase() || 'F';
   const frameClass = getFrameClass(profile);
-  const frameStyle: React.CSSProperties = {
-    width: `${size}px`,
-    height: `${size}px`,
-    ...getFrameVars(profile),
-  };
+  const verifiedRing = getVerifiedRingClass(profile);
+  const frameStyle = useMemo<React.CSSProperties>(
+    () => ({
+      width: `${size}px`,
+      height: `${size}px`,
+      ...getFrameVars(profile),
+    }),
+    [size, profile]
+  );
 
   const isDataVideo = Boolean(profile.avatarData && profile.avatarData.startsWith('data:video/'));
   const resolvedVideoUrl = useMemo(() => {
@@ -72,7 +84,10 @@ export const MiniAvatar: React.FC<{
   }, [pauseVideos, showVideo, resolvedVideoUrl]);
 
   return (
-    <span className={`mini-avatar-wrap ${frameClass}`} style={frameStyle}>
+    <span className={`mini-avatar-wrap ${frameClass}${verifiedRing}`} style={frameStyle}>
+      {(profile.isVerified || profile.isCreator) && (
+        <span className="fino-ring-spinner" aria-hidden="true" />
+      )}
       <span
         className="mini-avatar-circle"
         style={innerBorderNone ? { border: 'none' } : undefined}
@@ -107,17 +122,20 @@ export const MiniAvatar: React.FC<{
       )}
     </span>
   );
-};
+});
+
+MiniAvatar.displayName = 'MiniAvatar';
 
 export const ProfileAvatar: React.FC<{
   profile: AvatarLike | Partial<ProfileData>;
   videoUrl?: string;
   pauseVideos?: boolean;
-}> = ({ profile, videoUrl, pauseVideos = false }) => {
+}> = React.memo(({ profile, videoUrl, pauseVideos = false }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const initial = (profile.name || 'F').trim()[0]?.toUpperCase() || 'F';
   const frameClass = getFrameClass(profile);
-  const frameVars = getFrameVars(profile);
+  const verifiedRing = getVerifiedRingClass(profile);
+  const frameVars = useMemo(() => getFrameVars(profile), [profile]);
   const isDataVideo = Boolean(profile.avatarData && profile.avatarData.startsWith('data:video/'));
   const resolvedVideoUrl = useMemo(() => {
     if (videoUrl) return videoUrl;
@@ -141,14 +159,17 @@ export const ProfileAvatar: React.FC<{
   }, [pauseVideos, showVideo, resolvedVideoUrl]);
 
   return (
-    <div className={`profile-avatar-wrap ${frameClass}`} style={frameVars}>
+    <div className={`profile-avatar-wrap ${frameClass}${verifiedRing}`} style={frameVars}>
+      {(profile.isVerified || profile.isCreator) && (
+        <span className="fino-ring-spinner lg" aria-hidden="true" />
+      )}
       <div
         className={`profile-avatar-frame${profile.avatarPulse ? ' anim-avatar-pulse' : ''}`}
       >
         {showVideo ? (
           <video ref={videoRef} src={resolvedVideoUrl} autoPlay loop muted playsInline />
         ) : profile.avatarData ? (
-          <img src={profile.avatarData} alt="Avatar" />
+          <img src={profile.avatarData} alt="Avatar" decoding="async" />
         ) : (
           <span>{initial}</span>
         )}
@@ -175,4 +196,6 @@ export const ProfileAvatar: React.FC<{
       )}
     </div>
   );
-};
+});
+
+ProfileAvatar.displayName = 'ProfileAvatar';
