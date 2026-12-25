@@ -10,8 +10,11 @@ jobs:
       - name: Descargar repositorio
         uses: actions/checkout@v4
 
-      - name: Descomprimir ZIP
-        run: unzip -o finomessage-2.0.zip
+      - name: Descomprimir ZIP si existe
+        run: |
+          if ls *.zip 1> /dev/null 2>&1; then
+            unzip -o "*.zip"
+          fi
 
       - name: Configurar Node.js
         uses: actions/setup-node@v4
