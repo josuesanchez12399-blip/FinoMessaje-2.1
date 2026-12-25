@@ -2,6 +2,7 @@ import { initializeApp, type FirebaseApp } from 'firebase/app';
 import { getAuth, onAuthStateChanged, signInAnonymously, type Auth, type User } from 'firebase/auth';
 import {
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
@@ -59,6 +60,8 @@ export interface CloudUserRecord {
   framePreset: FramePreset;
   isVerified: boolean;
   isCreator: boolean;
+  isBanned?: boolean;
+  banReason?: string;
   online: boolean;
 }
 
@@ -188,6 +191,8 @@ export function writeCachedCloudUsers(users: CloudUserRecord[]): void {
       framePreset: u.framePreset,
       isVerified: Boolean(u.isVerified),
       isCreator: Boolean(u.isCreator),
+      isBanned: Boolean(u.isBanned),
+      banReason: u.banReason ? String(u.banReason).slice(0, 160) : '',
       online: Boolean(u.online),
     }));
     localStorage.setItem(STORAGE_CLOUD_USERS_CACHE, JSON.stringify(compact));
@@ -327,6 +332,8 @@ export function subscribeCloudUsers(
           framePreset: normalizeFrame(d.framePreset),
           isVerified: Boolean(d.isVerified),
           isCreator: Boolean(d.isCreator),
+          isBanned: Boolean(d.isBanned),
+          banReason: typeof d.banReason === 'string' ? d.banReason.slice(0, 160) : '',
           online: Boolean(d.online),
         });
       });
@@ -413,6 +420,56 @@ export async function toggleUserVerifiedInFirestore(
     return true;
   } catch (err) {
     handleFirestoreError(err, OperationType.UPDATE, path);
+    return false;
+  }
+}
+
+export async function setUserBannedInFirestore(
+  targetUid: string,
+  nextBanned: boolean,
+  reason = 'Suspendido por el Creador'
+): Promise<boolean> {
+  const user = await ensureAnonymousAuth();
+  if (!user) return false;
+  const safeTarget = sanitizeId(targetUid);
+  const path = `users/${safeTarget}`;
+  try {
+    await updateDoc(doc(firebaseDb, 'users', safeTarget), {
+      isBanned: Boolean(nextBanned),
+      banReason: nextBanned ? String(reason || 'Suspendido por el Creador').slice(0, 160) : '',
+      updatedAt: serverTimestamp(),
+    });
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+    return false;
+  }
+}
+
+export async function deleteUserAccountInFirestore(targetUid: string): Promise<boolean> {
+  const user = await ensureAnonymousAuth();
+  if (!user) return false;
+  const safeTarget = sanitizeId(targetUid);
+  const path = `users/${safeTarget}`;
+  try {
+    await deleteDoc(doc(firebaseDb, 'users', safeTarget));
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+    return false;
+  }
+}
+
+export async function deleteChatRoomInFirestore(roomCode: string): Promise<boolean> {
+  const user = await ensureAnonymousAuth();
+  if (!user) return false;
+  const safeRoom = sanitizeId(roomCode, 'general');
+  const path = `rooms/${safeRoom}`;
+  try {
+    await deleteDoc(doc(firebaseDb, 'rooms', safeRoom));
+    return true;
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
     return false;
   }
 }

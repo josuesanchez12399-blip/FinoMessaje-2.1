@@ -52,6 +52,15 @@
           "type": "boolean",
           "description": "Whether the account holds Creator privileges. Defaults to false."
         },
+        "isBanned": {
+          "type": "boolean",
+          "description": "Whether the user is banned by the Creator from accessing FinoMessage."
+        },
+        "banReason": {
+          "type": "string",
+          "description": "Short reason displayed to a banned user.",
+          "maxLength": 160
+        },
         "online": {
           "type": "boolean",
           "description": "Last published online presence state."

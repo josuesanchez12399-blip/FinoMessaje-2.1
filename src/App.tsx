@@ -83,10 +83,14 @@ import {
 } from './services/permissions';
 import {
   type CloudUserRecord,
+  deleteChatRoomInFirestore,
+  deleteUserAccountInFirestore,
   ensureAnonymousAuth,
   readCachedCloudUsers,
+  setUserBannedInFirestore,
   subscribeAuthReady,
   subscribeCloudUsers,
+  syncMessageToFirestore,
   syncOwnProfileToFirestore,
   testFirestoreConnection,
   toggleUserVerifiedInFirestore,
@@ -146,8 +150,10 @@ import {
 
 const CreatorKeyModal = lazy(() => import('./components/CreatorKeyModal'));
 const VerifiedAdminPanelModal = lazy(() => import('./components/VerifiedAdminPanelModal'));
+const ViewOncePhotoModal = lazy(() => import('./components/ViewOncePhotoModal'));
 
 const STORAGE_USERS_RESET_KEY = 'fino_users_wiped_v3';
+const STORAGE_BAN_CACHE_KEY = 'finomessage_banned_v1';
 
 function isValidCompletedProfile(p?: Partial<ProfileData> | null): boolean {
   if (!p || !p.profileCompleted) return false;
@@ -370,6 +376,11 @@ export function App() {
   const peerProfilesRef = useRef<Map<string, ProfileData>>(new Map());
   const friendsListRef = useRef<FriendEntry[]>([]);
   const groupsListRef = useRef<GroupEntry[]>([]);
+  const replyTargetRef = useRef<ReplyInfo | null>(null);
+  const persistTimersRef = useRef<Map<string, number>>(new Map());
+  const pendingPersistRef = useRef<Map<string, ChatMessage[]>>(new Map());
+  const profilePersistTimerRef = useRef<number | null>(null);
+  const pendingOutboxRef = useRef<ChatMessage[]>([]);
 
   const toastTimerRef = useRef<number | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -421,6 +432,20 @@ export function App() {
   const [creatorKeyModalOpen, setCreatorKeyModalOpen] = useState(false);
   const [verifiedPanelOpen, setVerifiedPanelOpen] = useState(false);
   const [verifiedBusyUid, setVerifiedBusyUid] = useState<string | null>(null);
+  const [viewOnceViewer, setViewOnceViewer] = useState<ChatMessage | null>(null);
+  const [localBanState, setLocalBanState] = useState<{ banned: boolean; reason: string }>(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_BAN_CACHE_KEY);
+      if (!raw) return { banned: false, reason: '' };
+      const parsed = JSON.parse(raw) as { banned?: boolean; reason?: string };
+      return {
+        banned: Boolean(parsed?.banned),
+        reason: typeof parsed?.reason === 'string' ? parsed.reason : '',
+      };
+    } catch {
+      return { banned: false, reason: '' };
+    }
+  });
   const myCloudDocExistsRef = useRef(false);
 
   useEffect(() => {
@@ -446,10 +471,28 @@ export function App() {
       const ownCloud = list.find((u) => u.uid === firebaseUid);
       if (ownCloud) {
         myCloudDocExistsRef.current = true;
+        if (!ownCloud.isCreator) {
+          const nextBanned = Boolean(ownCloud.isBanned);
+          const nextReason = ownCloud.banReason || 'Suspendido por el Creador';
+          setLocalBanState({ banned: nextBanned, reason: nextBanned ? nextReason : '' });
+          try {
+            if (nextBanned) {
+              localStorage.setItem(
+                STORAGE_BAN_CACHE_KEY,
+                JSON.stringify({ banned: true, reason: nextReason })
+              );
+            } else {
+              localStorage.removeItem(STORAGE_BAN_CACHE_KEY);
+            }
+          } catch {
+            // ignore
+          }
+        }
         setMyProfile((prev) => {
           if (
             prev.isVerified === ownCloud.isVerified &&
             prev.isCreator === ownCloud.isCreator &&
+            prev.isBanned === ownCloud.isBanned &&
             prev.firebaseUid === ownCloud.uid
           ) {
             return prev;
@@ -458,6 +501,8 @@ export function App() {
             ...prev,
             isVerified: Boolean(ownCloud.isVerified || prev.isCreator),
             isCreator: Boolean(ownCloud.isCreator || prev.isCreator),
+            isBanned: Boolean(ownCloud.isBanned && !prev.isCreator),
+            banReason: ownCloud.banReason || '',
             firebaseUid: ownCloud.uid,
           };
           FinoDB.setKV('my_profile_v2', next);
@@ -601,6 +646,9 @@ export function App() {
   useEffect(() => {
     groupsListRef.current = groupsList;
   }, [groupsList]);
+  useEffect(() => {
+    replyTargetRef.current = replyTarget;
+  }, [replyTarget]);
 
   const showToast = useCallback((text: string) => {
     setToastState({ text, visible: true });
@@ -1321,18 +1369,144 @@ export function App() {
   }, []);
 
   // ---------- ROOM & MESSAGE INGESTION ----------
-  const persistRoomMessages = useCallback((room: string, msgs: ChatMessage[]) => {
-    if (!room) return;
-    const compact = msgs.slice(-160);
-    FinoDB.setKV(`room_msgs_${room}`, compact);
-    const last = compact[compact.length - 1];
-    if (last) {
-      updateChatMeta(room, {
-        lastText: getMessagePreviewLabel(last),
-        lastTs: last.ts || Date.now(),
+  const flushRoomPersist = useCallback(
+    (room?: string) => {
+      const flushOne = (r: string) => {
+        const timer = persistTimersRef.current.get(r);
+        if (timer !== undefined) {
+          window.clearTimeout(timer);
+          persistTimersRef.current.delete(r);
+        }
+        const pending = pendingPersistRef.current.get(r);
+        if (!pending) return;
+        pendingPersistRef.current.delete(r);
+        const compact = pending.slice(-160);
+        void FinoDB.setKV(`room_msgs_${r}`, compact);
+        const last = compact[compact.length - 1];
+        if (last) {
+          updateChatMeta(r, {
+            lastText: getMessagePreviewLabel(last),
+            lastTs: last.ts || Date.now(),
+          });
+        }
+      };
+      if (room) {
+        flushOne(room);
+      } else {
+        Array.from(pendingPersistRef.current.keys()).forEach(flushOne);
+      }
+    },
+    [updateChatMeta]
+  );
+
+  const persistRoomMessages = useCallback(
+    (room: string, msgs: ChatMessage[], immediate = false) => {
+      if (!room) return;
+      pendingPersistRef.current.set(room, msgs);
+      if (immediate) {
+        flushRoomPersist(room);
+        return;
+      }
+      const existingTimer = persistTimersRef.current.get(room);
+      if (existingTimer !== undefined) {
+        window.clearTimeout(existingTimer);
+      }
+      const timer = window.setTimeout(() => {
+        flushRoomPersist(room);
+      }, 160);
+      persistTimersRef.current.set(room, timer);
+    },
+    [flushRoomPersist]
+  );
+
+  useEffect(() => {
+    const onFlush = () => flushRoomPersist();
+    const onVis = () => {
+      if (document.hidden) flushRoomPersist();
+    };
+    window.addEventListener('pagehide', onFlush);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.removeEventListener('pagehide', onFlush);
+      document.removeEventListener('visibilitychange', onVis);
+      flushRoomPersist();
+      if (profilePersistTimerRef.current !== null) {
+        window.clearTimeout(profilePersistTimerRef.current);
+        profilePersistTimerRef.current = null;
+      }
+    };
+  }, [flushRoomPersist]);
+
+  // Flush queued offline outgoing messages automatically when connectivity returns
+  const flushOfflineOutbox = useCallback(() => {
+    const queue = pendingOutboxRef.current;
+    if (!queue.length || !transportRef.current) return;
+    const remaining: ChatMessage[] = [];
+    const deliveredIds = new Set<string>();
+    for (const msg of queue) {
+      const targetRoom = msg.room || currentRoomRef.current;
+      if (!targetRoom) continue;
+      let ok = false;
+      try {
+        if (targetRoom === currentRoomRef.current) {
+          ok = transportRef.current.sendChatMessage(msg);
+        } else {
+          transportRef.current.forwardToArbitraryRoom(targetRoom, msg);
+          ok = true;
+        }
+      } catch {
+        ok = false;
+      }
+      if (ok) {
+        deliveredIds.add(msg.id);
+        if (msg.text && navigator.onLine) {
+          void syncMessageToFirestore(targetRoom, msg.id, CLIENT_ID, msg.senderName, msg.text);
+        }
+      } else {
+        remaining.push(msg);
+      }
+    }
+    pendingOutboxRef.current = remaining;
+    try {
+      const lightweight = remaining.filter((m) => !m.video && (m.text || m.audio || m.image || m.sticker)).slice(-40);
+      localStorage.setItem('finomessage_outbox_v1', JSON.stringify(lightweight));
+    } catch {
+      // ignore quota errors
+    }
+    if (deliveredIds.size > 0) {
+      setMessages((prev) => {
+        let changed = false;
+        const next = prev.map((m) => {
+          if (deliveredIds.has(m.id) && m.deliveryStatus === 'pending') {
+            changed = true;
+            return { ...m, deliveryStatus: 'sent' as const };
+          }
+          return m;
+        });
+        if (changed && currentRoomRef.current) {
+          persistRoomMessages(currentRoomRef.current, next);
+        }
+        return changed ? next : prev;
       });
     }
-  }, [updateChatMeta]);
+  }, [persistRoomMessages]);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem('finomessage_outbox_v1');
+      if (raw) {
+        const parsed = JSON.parse(raw) as ChatMessage[];
+        if (Array.isArray(parsed)) pendingOutboxRef.current = parsed.slice(-40);
+      }
+    } catch {
+      // ignore
+    }
+    const onOnline = () => {
+      window.setTimeout(flushOfflineOutbox, 500);
+    };
+    window.addEventListener('online', onOnline);
+    return () => window.removeEventListener('online', onOnline);
+  }, [flushOfflineOutbox]);
 
   const ingestIncomingChatMessage = useCallback(
     (msg: Partial<ChatMessage>) => {
@@ -1396,26 +1570,31 @@ export function App() {
 
       if (seenIdsRef.current.has(id)) {
         if (normalized.deletedForAll) {
-          setMessages((prev) => {
-            const next = prev.map((m) =>
-              m.id === id
-                ? { ...m, deletedForAll: true, text: '', image: '', video: '', sticker: '', stickerAudio: '', audio: '', gift: null }
-                : m
-            );
-            persistRoomMessages(room, next);
-            return next;
-          });
+          const prevList = messagesRef.current;
+          const next = prevList.map((m) =>
+            m.id === id
+              ? { ...m, deletedForAll: true, text: '', image: '', video: '', sticker: '', stickerAudio: '', audio: '', gift: null }
+              : m
+          );
+          messagesRef.current = next;
+          setMessages(next);
+          persistRoomMessages(room, next);
         }
         return;
       }
 
       seenIdsRef.current.add(id);
-      setMessages((prev) => {
-        const next = [...prev, normalized].sort((a, b) => a.ts - b.ts);
-        const trimmed = next.length > 180 ? next.slice(-180) : next;
-        persistRoomMessages(room, trimmed);
-        return trimmed;
-      });
+      const prevList = messagesRef.current;
+      // Fast O(1) append path for chronological messages; sort only if out-of-order
+      const lastMsg = prevList[prevList.length - 1];
+      const appended =
+        !lastMsg || normalized.ts >= lastMsg.ts
+          ? [...prevList, normalized]
+          : [...prevList, normalized].sort((a, b) => a.ts - b.ts);
+      const trimmed = appended.length > 180 ? appended.slice(-180) : appended;
+      messagesRef.current = trimmed;
+      setMessages(trimmed);
+      persistRoomMessages(room, trimmed);
       if (
         !normalized.isSystem &&
         !normalized.deletedForAll &&
@@ -2343,6 +2522,76 @@ export function App() {
               : `Verificación quitada en caché local`
           );
         }
+      } finally {
+        setVerifiedBusyUid(null);
+      }
+    },
+    [showToast]
+  );
+
+  const handleToggleUserBanned = useCallback(
+    async (target: CloudUserRecord, nextBanned: boolean) => {
+      if (!myProfileRef.current.isCreator || target.isCreator) return;
+      setVerifiedBusyUid(target.uid);
+      const reason = nextBanned ? 'Tu cuenta fue suspendida por el Creador' : '';
+      try {
+        setCloudUsers((prev) => {
+          const updated = prev.map((u) =>
+            u.uid === target.uid ? { ...u, isBanned: nextBanned, banReason: reason } : u
+          );
+          writeCachedCloudUsers(updated);
+          return updated;
+        });
+        const synced = await setUserBannedInFirestore(target.uid, nextBanned, reason);
+        showToast(
+          synced
+            ? nextBanned
+              ? `${target.name} fue baneado de la app`
+              : `${target.name} fue desbaneado`
+            : nextBanned
+              ? `${target.name} baneado en caché local`
+              : `${target.name} desbaneado en caché local`
+        );
+      } finally {
+        setVerifiedBusyUid(null);
+      }
+    },
+    [showToast]
+  );
+
+  const handleCreatorDeleteUserAccount = useCallback(
+    async (target: CloudUserRecord) => {
+      if (!myProfileRef.current.isCreator || target.isCreator) return;
+      setVerifiedBusyUid(target.uid);
+      try {
+        setCloudUsers((prev) => {
+          const updated = prev.filter((u) => u.uid !== target.uid);
+          writeCachedCloudUsers(updated);
+          return updated;
+        });
+        setFriendsList((prev) => {
+          const next = prev.filter(
+            (f) => f.id !== target.clientId && f.clientId !== target.clientId
+          );
+          if (next.length !== prev.length) FinoDB.setKV('friends_v1', next);
+          return next.length !== prev.length ? next : prev;
+        });
+        setStatuses((prev) => {
+          const next = prev.filter((s) => s.authorId !== target.clientId);
+          if (next.length !== prev.length) {
+            prev
+              .filter((s) => s.authorId === target.clientId)
+              .forEach((s) => transportRef.current?.deleteStatusItem(s.authorId, s.id));
+            FinoDB.setKV('statuses_v1', next);
+          }
+          return next.length !== prev.length ? next : prev;
+        });
+        const synced = await deleteUserAccountInFirestore(target.uid);
+        showToast(
+          synced
+            ? `Cuenta de ${target.name} eliminada`
+            : `Cuenta de ${target.name} eliminada localmente`
+        );
       } finally {
         setVerifiedBusyUid(null);
       }
@@ -3450,12 +3699,14 @@ export function App() {
       audio?: string;
       audioDuration?: number;
       gift?: GiftBoxPayload | null;
+      viewOnce?: boolean;
       isSystem?: boolean;
     }) => {
       const room = currentRoomRef.current;
       if (!room) return;
       const id = `m_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
       const ts = Date.now();
+      const currentReply = replyTargetRef.current;
       const payload: ChatMessage = {
         id,
         senderId: CLIENT_ID,
@@ -3471,13 +3722,35 @@ export function App() {
         audio: data.audio || '',
         audioDuration: data.audioDuration || 0,
         gift: data.gift || null,
+        viewOnce: Boolean(data.viewOnce),
+        viewOnceOpened: false,
         isSystem: Boolean(data.isSystem),
-        replyTo: data.isSystem ? null : replyTarget ? { ...replyTarget } : null,
+        replyTo: data.isSystem ? null : currentReply ? { ...currentReply } : null,
         ts,
+        room,
       };
-      if (!data.isSystem && replyTarget) setReplyTarget(null);
+      if (!data.isSystem && currentReply) {
+        replyTargetRef.current = null;
+        setReplyTarget(null);
+      }
+
+      // Optimistic local delivery first for instant UI feedback
+      const delivered = transportRef.current?.sendChatMessage(payload) ?? false;
+      payload.deliveryStatus = data.isSystem ? undefined : delivered ? 'sent' : 'pending';
+      ingestIncomingChatMessage(payload);
 
       if (!data.isSystem) {
+        if (!delivered && !data.video) {
+          pendingOutboxRef.current = [...pendingOutboxRef.current, payload].slice(-40);
+          try {
+            localStorage.setItem('finomessage_outbox_v1', JSON.stringify(pendingOutboxRef.current));
+          } catch {
+            // ignore quota errors
+          }
+        }
+        if (payload.text && navigator.onLine) {
+          void syncMessageToFirestore(room, payload.id, CLIENT_ID, payload.senderName, payload.text);
+        }
         setMyProfile((prev) => {
           const next: ProfileData = {
             ...prev,
@@ -3487,16 +3760,18 @@ export function App() {
               stickers: (prev.stats.stickers || 0) + (data.sticker ? 1 : 0),
             },
           };
-          FinoDB.setKV('my_profile_v2', next);
+          if (profilePersistTimerRef.current !== null) {
+            window.clearTimeout(profilePersistTimerRef.current);
+          }
+          profilePersistTimerRef.current = window.setTimeout(() => {
+            profilePersistTimerRef.current = null;
+            void FinoDB.setKV('my_profile_v2', next);
+          }, 300);
           return next;
         });
       }
-
-      const delivered = transportRef.current?.sendChatMessage(payload) ?? false;
-      payload.deliveryStatus = data.isSystem ? undefined : delivered ? 'sent' : 'pending';
-      ingestIncomingChatMessage(payload);
     },
-    [ingestIncomingChatMessage, replyTarget]
+    [ingestIncomingChatMessage]
   );
 
   // ---------- GIFT UNWRAP, SCHEDULED MESSAGES & CHAT MANAGEMENT ----------
@@ -3639,6 +3914,34 @@ export function App() {
     },
     [showToast]
   );
+
+  const handleOpenViewOnce = useCallback(
+    (msg: ChatMessage) => {
+      if (!msg.viewOnce || msg.viewOnceOpened || !msg.image) {
+        showToast('Esta foto ya fue abierta');
+        return;
+      }
+      setViewOnceViewer(msg);
+    },
+    [showToast]
+  );
+
+  const handleCloseViewOnce = useCallback(() => {
+    const target = viewOnceViewer;
+    setViewOnceViewer(null);
+    if (!target) return;
+    const room = target.room || currentRoomRef.current;
+    setMessages((prev) => {
+      const next = prev.map((m) =>
+        m.id === target.id ? { ...m, image: '', viewOnceOpened: true } : m
+      );
+      if (room) {
+        void FinoDB.setKV(`room_msgs_${room}`, next.slice(-160));
+      }
+      return next;
+    });
+    showToast('Foto de una vez eliminada tras verla');
+  }, [viewOnceViewer, showToast]);
 
   const handleLeaveAndRemoveChat = useCallback(
     (room: string) => {
@@ -4215,16 +4518,52 @@ export function App() {
   }, []);
 
   const handleDeleteStatus = useCallback(
-    (statusId: string) => {
+    (statusId: string, authorId?: string) => {
+      let targetAuthorId = authorId || '';
       setStatuses((prev) => {
+        if (!targetAuthorId) {
+          const found = prev.find((x) => x.id === statusId);
+          targetAuthorId = found?.authorId || CLIENT_ID;
+        }
         const next = prev.filter((x) => x.id !== statusId);
         FinoDB.setKV('statuses_v1', next);
         return next;
       });
-      transportRef.current?.deleteStatusItem(CLIENT_ID, statusId);
+      transportRef.current?.deleteStatusItem(targetAuthorId || CLIENT_ID, statusId);
       showToast('Estado eliminado');
     },
     [showToast]
+  );
+
+  const handleCreatorDeleteChat = useCallback(
+    async (roomCode: string) => {
+      if (!myProfileRef.current.isCreator || !roomCode) return;
+      if (currentRoomRef.current === roomCode) {
+        leaveRoom();
+      }
+      await FinoDB.deleteRoomData(roomCode);
+      setChatMetaMap((prev) => {
+        if (!prev[roomCode]) return prev;
+        const next = { ...prev };
+        delete next[roomCode];
+        FinoDB.setKV('chat_meta_v1', next);
+        return next;
+      });
+      setMyProfile((prev) => {
+        const joined = prev.joinedRooms.filter((r) => r !== roomCode);
+        if (joined.length === prev.joinedRooms.length) return prev;
+        const next: ProfileData = {
+          ...prev,
+          joinedRooms: joined,
+          stats: { ...prev.stats, rooms: joined.length },
+        };
+        FinoDB.setKV('my_profile_v2', next);
+        return next;
+      });
+      const synced = await deleteChatRoomInFirestore(roomCode);
+      showToast(synced ? `Chat ${roomCode} eliminado` : `Chat ${roomCode} eliminado localmente`);
+    },
+    [leaveRoom, showToast]
   );
 
   const handleDeleteAccount = useCallback(async () => {
@@ -4943,6 +5282,7 @@ export function App() {
           onStopAudioRecording={() => stopAudioRecInternals(false)}
           onCancelAudioRecording={() => stopAudioRecInternals(true)}
           onOpenLightbox={(src) => setLightboxSrc(src)}
+          onOpenViewOnce={handleOpenViewOnce}
           onVoicePlayFocusChange={(playing) => setBgmVoicePlayPaused(playing)}
           onToast={showToast}
         />
@@ -5598,6 +5938,7 @@ export function App() {
         open={statusViewer.open}
         items={visibleStatuses.filter((s) => s.authorId === statusViewer.authorId)}
         startIndex={0}
+        isCreator={Boolean(myProfile.isCreator)}
         onClose={handleCloseStatusViewer}
         onEditStatus={(st) => {
           setEditingStatus(st);
@@ -5605,6 +5946,7 @@ export function App() {
         }}
         onDeleteStatus={handleDeleteStatus}
         onReplyAuthor={(authorId, authorName) => openDirectChatWithPeer(authorId, authorName)}
+        onToast={showToast}
       />
 
       {/* Global Toast */}
@@ -5652,19 +5994,69 @@ export function App() {
         </Suspense>
       )}
 
-      {/* Lazy-Loaded Verified Admin Panel (Creator Only) */}
+      {/* Lazy-Loaded View-Once Protected Photo Viewer */}
+      {viewOnceViewer && (
+        <Suspense fallback={null}>
+          <ViewOncePhotoModal
+            open={Boolean(viewOnceViewer)}
+            senderName={viewOnceViewer.senderName || 'Contacto'}
+            imageData={viewOnceViewer.image}
+            onClose={handleCloseViewOnce}
+          />
+        </Suspense>
+      )}
+
+      {/* Lazy-Loaded Creator Moderation Panel (Creator Only) */}
       {verifiedPanelOpen && myProfile.isCreator && (
         <Suspense fallback={null}>
           <VerifiedAdminPanelModal
             open={verifiedPanelOpen}
             users={cloudUsers}
+            chats={Object.values(chatMetaMap)}
+            workshopItems={workshopItems}
+            statuses={statuses}
             isOnline={isOnline}
             busyUid={verifiedBusyUid}
             onClose={() => setVerifiedPanelOpen(false)}
             onToggleVerified={handleToggleUserVerified}
+            onToggleBanned={handleToggleUserBanned}
+            onDeleteUserAccount={handleCreatorDeleteUserAccount}
+            onDeleteChat={handleCreatorDeleteChat}
+            onDeleteWorkshopItem={handleDeleteWorkshopItem}
+            onDeleteStatus={handleDeleteStatus}
           />
         </Suspense>
       )}
+
+      {/* Fullscreen Ban Lock Screen (Blocks Access Online & Offline) */}
+      {(() => {
+        if (myProfile.isCreator) return null;
+        const myNameLower = (myProfile.name || '').trim().toLowerCase();
+        const matchedBan = cloudUsers.find(
+          (u) =>
+            u.isBanned &&
+            ((firebaseUid && u.uid === firebaseUid) ||
+              u.clientId === CLIENT_ID ||
+              (myNameLower.length >= 2 && u.nameLower === myNameLower))
+        );
+        const isBannedNow = Boolean(localBanState.banned || myProfile.isBanned || matchedBan);
+        if (!isBannedNow) return null;
+        const banReason =
+          matchedBan?.banReason ||
+          localBanState.reason ||
+          myProfile.banReason ||
+          'Tu cuenta fue suspendida por el Creador de FinoMessage.';
+        return (
+          <div className="fino-ban-screen" role="alertdialog" aria-modal="true" aria-label="Cuenta suspendida">
+            <div className="fino-ban-card">
+              <div className="fino-ban-icon">⛔</div>
+              <h2>Acceso suspendido</h2>
+              <p>{banReason}</p>
+              <span className="fino-ban-sub">No puedes acceder a FinoMessage con esta cuenta.</span>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* App Launch Intro Splash */}
       {!introDone && (

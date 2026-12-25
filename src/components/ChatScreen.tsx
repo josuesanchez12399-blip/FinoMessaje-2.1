@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type {
   AppSettings,
   ChatMessage,
@@ -80,11 +80,13 @@ interface ChatScreenProps {
     audio?: string;
     audioDuration?: number;
     gift?: GiftBoxPayload | null;
+    viewOnce?: boolean;
   }) => void;
   onStartAudioRecording: () => void;
   onStopAudioRecording: () => void;
   onCancelAudioRecording: () => void;
   onOpenLightbox: (src: string) => void;
+  onOpenViewOnce: (msg: ChatMessage) => void;
   onVoicePlayFocusChange: (playing: boolean) => void;
   onToast: (msg: string) => void;
 }
@@ -299,6 +301,7 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   onStopAudioRecording,
   onCancelAudioRecording,
   onOpenLightbox,
+  onOpenViewOnce,
   onVoicePlayFocusChange,
   onToast,
 }) => {
@@ -321,9 +324,25 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
   const wpVideoRef = useRef<HTMLVideoElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const viewOnceInputRef = useRef<HTMLInputElement | null>(null);
   const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const videoInputRef = useRef<HTMLInputElement | null>(null);
   const audioInputRef = useRef<HTMLInputElement | null>(null);
+  const activeVoiceIdRef = useRef('');
+  const voiceDurMapRef = useRef<Record<string, number>>({});
+  const resizeRafRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    activeVoiceIdRef.current = activeVoiceId;
+  }, [activeVoiceId]);
+  useEffect(() => {
+    voiceDurMapRef.current = voiceDurMap;
+  }, [voiceDurMap]);
+  useEffect(() => {
+    return () => {
+      if (resizeRafRef.current !== null) cancelAnimationFrame(resizeRafRef.current);
+    };
+  }, []);
 
   const favIds = useMemo(() => new Set(favoriteMsgs.map((f) => f.id)), [favoriteMsgs]);
 
@@ -384,115 +403,126 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
     if (!currentRoom) setTextInput('');
   }, [currentRoom, onVoicePlayFocusChange]);
 
-  const scrollToMessageById = (msgId: string) => {
-    const container = messagesScrollRef.current;
-    if (!container || !msgId) return;
-    const target = container.querySelector(
-      `[data-msg-id="${CSS.escape(msgId)}"]`
-    ) as HTMLElement | null;
-    if (!target) {
-      onToast('Mensaje no visible en este historial');
-      return;
-    }
-    target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    setHighlightedId('');
-    requestAnimationFrame(() => setHighlightedId(msgId));
-    window.setTimeout(() => setHighlightedId(''), 1250);
-  };
-
-  const handleVoiceToggle = (msg: ChatMessage) => {
-    if (activeVoiceId === msg.id && activeAudioRef.current) {
-      if (activeAudioRef.current.paused) {
-        onVoicePlayFocusChange(true);
-        activeAudioRef.current
-          .play()
-          .then(() => setVoicePlaying(true))
-          .catch(() => {
-            onVoicePlayFocusChange(false);
-            setVoicePlaying(false);
-          });
-      } else {
-        activeAudioRef.current.pause();
-        setVoicePlaying(false);
-        onVoicePlayFocusChange(false);
+  const scrollToMessageById = useCallback(
+    (msgId: string) => {
+      const container = messagesScrollRef.current;
+      if (!container || !msgId) return;
+      const target = container.querySelector(
+        `[data-msg-id="${CSS.escape(msgId)}"]`
+      ) as HTMLElement | null;
+      if (!target) {
+        onToast('Mensaje no visible en este historial');
+        return;
       }
-      return;
-    }
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      setHighlightedId('');
+      requestAnimationFrame(() => setHighlightedId(msgId));
+      window.setTimeout(() => setHighlightedId(''), 1250);
+    },
+    [onToast]
+  );
 
-    if (activeAudioRef.current) {
-      try {
-        activeAudioRef.current.pause();
-      } catch {
-        // ignore
+  const handleVoiceToggle = useCallback(
+    (msg: ChatMessage) => {
+      if (activeVoiceIdRef.current === msg.id && activeAudioRef.current) {
+        if (activeAudioRef.current.paused) {
+          onVoicePlayFocusChange(true);
+          activeAudioRef.current
+            .play()
+            .then(() => setVoicePlaying(true))
+            .catch(() => {
+              onVoicePlayFocusChange(false);
+              setVoicePlaying(false);
+            });
+        } else {
+          activeAudioRef.current.pause();
+          setVoicePlaying(false);
+          onVoicePlayFocusChange(false);
+        }
+        return;
       }
-      activeAudioRef.current = null;
-    }
 
-    onVoicePlayFocusChange(true);
-    const playableUrl = dataUrlToBlobUrl(msg.audio);
-    const audio = new Audio(playableUrl);
-    audio.preload = 'auto';
-    activeAudioRef.current = audio;
-    setActiveVoiceId(msg.id);
-    setVoicePlaying(true);
-    setVoiceProgress(0);
-    setVoiceCurSec(0);
-
-    const updateDuration = () => {
-      if (audio.duration && isFinite(audio.duration) && audio.duration > 0) {
-        setVoiceDurMap((prev) => ({ ...prev, [msg.id]: audio.duration }));
-      }
-    };
-    audio.addEventListener('loadedmetadata', updateDuration);
-    audio.addEventListener('durationchange', updateDuration);
-    audio.addEventListener('timeupdate', () => {
-      if (activeAudioRef.current !== audio) return;
-      const d =
-        audio.duration && isFinite(audio.duration) && audio.duration > 0
-          ? audio.duration
-          : msg.audioDuration || 1;
-      setVoiceProgress(Math.min(100, Math.round((audio.currentTime / d) * 100)));
-      setVoiceCurSec(audio.currentTime);
-    });
-    audio.addEventListener('ended', () => {
-      if (activeAudioRef.current === audio) {
+      if (activeAudioRef.current) {
+        try {
+          activeAudioRef.current.pause();
+        } catch {
+          // ignore
+        }
         activeAudioRef.current = null;
+      }
+
+      onVoicePlayFocusChange(true);
+      const playableUrl = dataUrlToBlobUrl(msg.audio);
+      const audio = new Audio(playableUrl);
+      audio.preload = 'auto';
+      activeAudioRef.current = audio;
+      activeVoiceIdRef.current = msg.id;
+      setActiveVoiceId(msg.id);
+      setVoicePlaying(true);
+      setVoiceProgress(0);
+      setVoiceCurSec(0);
+
+      const updateDuration = () => {
+        if (audio.duration && isFinite(audio.duration) && audio.duration > 0) {
+          setVoiceDurMap((prev) => ({ ...prev, [msg.id]: audio.duration }));
+        }
+      };
+      audio.addEventListener('loadedmetadata', updateDuration);
+      audio.addEventListener('durationchange', updateDuration);
+      audio.addEventListener('timeupdate', () => {
+        if (activeAudioRef.current !== audio) return;
+        const d =
+          audio.duration && isFinite(audio.duration) && audio.duration > 0
+            ? audio.duration
+            : msg.audioDuration || 1;
+        const pct = Math.min(100, Math.round((audio.currentTime / d) * 100));
+        setVoiceProgress((prev) => (prev === pct ? prev : pct));
+        setVoiceCurSec(audio.currentTime);
+      });
+      audio.addEventListener('ended', () => {
+        if (activeAudioRef.current === audio) {
+          activeAudioRef.current = null;
+          activeVoiceIdRef.current = '';
+          setActiveVoiceId('');
+          setVoicePlaying(false);
+          setVoiceProgress(0);
+          setVoiceCurSec(0);
+          onVoicePlayFocusChange(false);
+        }
+      });
+      audio.addEventListener('error', () => {
+        onToast('No se pudo reproducir este audio en este dispositivo');
+        activeAudioRef.current = null;
+        activeVoiceIdRef.current = '';
         setActiveVoiceId('');
         setVoicePlaying(false);
-        setVoiceProgress(0);
-        setVoiceCurSec(0);
         onVoicePlayFocusChange(false);
-      }
-    });
-    audio.addEventListener('error', () => {
-      onToast('No se pudo reproducir este audio en este dispositivo');
-      activeAudioRef.current = null;
-      setActiveVoiceId('');
-      setVoicePlaying(false);
-      onVoicePlayFocusChange(false);
-    });
-    audio.play().catch(() => {
-      onToast('Toca de nuevo para reproducir');
-      activeAudioRef.current = null;
-      setActiveVoiceId('');
-      setVoicePlaying(false);
-      onVoicePlayFocusChange(false);
-    });
-  };
+      });
+      audio.play().catch(() => {
+        onToast('Toca de nuevo para reproducir');
+        activeAudioRef.current = null;
+        activeVoiceIdRef.current = '';
+        setActiveVoiceId('');
+        setVoicePlaying(false);
+        onVoicePlayFocusChange(false);
+      });
+    },
+    [onToast, onVoicePlayFocusChange]
+  );
 
-  const handleVoiceSeek = (msgId: string, pct: number) => {
+  const handleVoiceSeek = useCallback((msgId: string, pct: number) => {
     const audio = activeAudioRef.current;
-    if (activeVoiceId === msgId && audio) {
+    if (activeVoiceIdRef.current === msgId && audio) {
       const dur =
         audio.duration && isFinite(audio.duration) && audio.duration > 0
           ? audio.duration
-          : voiceDurMap[msgId] || 0;
+          : voiceDurMapRef.current[msgId] || 0;
       if (dur > 0) {
         audio.currentTime = (pct / 100) * dur;
         setVoiceProgress(pct);
       }
     }
-  };
+  }, []);
 
   const handleCopyInvite = async () => {
     const inviteText = `Entra a FinoMessage con el código de sala: ${currentRoom}`;
@@ -537,6 +567,21 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
       onToast(isCamera ? 'Foto enviada' : 'Imagen enviada');
     } catch {
       onToast(isCamera ? 'Error al procesar foto' : 'Error al procesar imagen');
+    }
+  };
+
+  const handleViewOnceFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setAttachTrayOpen(false);
+    try {
+      const maxDim = settings.liteMedia || selectedTransport === 'bluetooth' ? 720 : 1200;
+      const limit = settings.liteMedia || selectedTransport === 'bluetooth' ? 95000 : 280000;
+      const compressed = await compressImageFile(file, maxDim, 0.72, limit);
+      onSendMessage({ image: compressed, viewOnce: true });
+      onToast('Foto para ver una sola vez enviada');
+    } catch {
+      onToast('Error al procesar foto de una vez');
     }
   };
 
@@ -679,12 +724,20 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                   if (selectedTransport !== 'internet') onOpenOfflineModal();
                 }}
               >
-                <div className="room-title-row">
+                <div className="room-title-row" style={{ minWidth: 0, maxWidth: '100%' }}>
                   <h2
                     className="room-name"
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      minWidth: 0,
+                      maxWidth: '100%',
+                    }}
                   >
-                    <span>{roomTitle || `#${currentRoom}`}</span>
+                    <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {roomTitle || `#${currentRoom}`}
+                    </span>
                     {(() => {
                       const titleLow = (roomTitle || '').trim().toLowerCase();
                       const match = Array.from(peerProfiles.values()).find(
@@ -868,32 +921,36 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                 </button>
               </div>
             ) : (
-              visibleMessages.map((msg) => (
-                <MessageRow
-                  key={msg.id}
-                  msg={msg}
-                  isMine={myKnownIds.has(String(msg.senderId || ''))}
-                  isPinned={Boolean(pinnedMsg && pinnedMsg.id === msg.id)}
-                  isFav={favIds.has(msg.id)}
-                  isHighlighted={highlightedId === msg.id}
-                  isGiftOpened={openedGifts.has(msg.id)}
-                  senderProfile={peerProfiles.get(msg.senderId)}
-                  activeVoiceId={activeVoiceId}
-                  voicePlaying={voicePlaying}
-                  voiceProgress={voiceProgress}
-                  voiceCurSec={voiceCurSec}
-                  voiceDurSec={voiceDurMap[msg.id] ?? msg.audioDuration ?? 0}
-                  onJumpToMessage={scrollToMessageById}
-                  onOpenPeerProfile={onOpenPeerProfile}
-                  onOpenActions={onOpenMessageActions}
-                  onSwipeReply={onSetReplyTarget}
-                  onOpenSticker={onOpenStickerActions}
-                  onOpenImage={onOpenLightbox}
-                  onToggleVoice={handleVoiceToggle}
-                  onSeekVoice={handleVoiceSeek}
-                  onUnwrapGift={onUnwrapGift}
-                />
-              ))
+              visibleMessages.map((msg) => {
+                const isActiveVoiceRow = activeVoiceId === msg.id;
+                return (
+                  <MessageRow
+                    key={msg.id}
+                    msg={msg}
+                    isMine={myKnownIds.has(String(msg.senderId || ''))}
+                    isPinned={Boolean(pinnedMsg && pinnedMsg.id === msg.id)}
+                    isFav={favIds.has(msg.id)}
+                    isHighlighted={highlightedId === msg.id}
+                    isGiftOpened={openedGifts.has(msg.id)}
+                    senderProfile={peerProfiles.get(msg.senderId)}
+                    activeVoiceId={isActiveVoiceRow ? activeVoiceId : ''}
+                    voicePlaying={isActiveVoiceRow ? voicePlaying : false}
+                    voiceProgress={isActiveVoiceRow ? voiceProgress : 0}
+                    voiceCurSec={isActiveVoiceRow ? voiceCurSec : 0}
+                    voiceDurSec={voiceDurMap[msg.id] ?? msg.audioDuration ?? 0}
+                    onJumpToMessage={scrollToMessageById}
+                    onOpenPeerProfile={onOpenPeerProfile}
+                    onOpenActions={onOpenMessageActions}
+                    onSwipeReply={onSetReplyTarget}
+                    onOpenSticker={onOpenStickerActions}
+                    onOpenImage={onOpenLightbox}
+                    onOpenViewOnce={onOpenViewOnce}
+                    onToggleVoice={handleVoiceToggle}
+                    onSeekVoice={handleVoiceSeek}
+                    onUnwrapGift={onUnwrapGift}
+                  />
+                );
+              })
             )}
           </div>
 
@@ -976,6 +1033,19 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                 >
                   <span className="attach-tile-icon">🖼</span>
                   <span>Foto</span>
+                </button>
+                <button
+                  type="button"
+                  className="attach-tile glass-interactive"
+                  onClick={() => {
+                    if (viewOnceInputRef.current) {
+                      viewOnceInputRef.current.value = '';
+                      viewOnceInputRef.current.click();
+                    }
+                  }}
+                >
+                  <span className="attach-tile-icon view-once-tile-icon">1</span>
+                  <span>Ver 1 vez</span>
                 </button>
                 <button
                   type="button"
@@ -1111,6 +1181,13 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                 onChange={(e) => handleImageFile(e, false)}
               />
               <input
+                ref={viewOnceInputRef}
+                type="file"
+                accept="image/*"
+                className="hidden"
+                onChange={handleViewOnceFile}
+              />
+              <input
                 ref={cameraInputRef}
                 type="file"
                 accept="image/*"
@@ -1178,8 +1255,13 @@ export const ChatScreen: React.FC<ChatScreenProps> = ({
                       value={textInput}
                       onChange={(e) => {
                         setTextInput(e.target.value);
-                        e.target.style.height = 'auto';
-                        e.target.style.height = `${Math.min(e.target.scrollHeight, 110)}px`;
+                        const el = e.currentTarget;
+                        if (resizeRafRef.current !== null) cancelAnimationFrame(resizeRafRef.current);
+                        resizeRafRef.current = requestAnimationFrame(() => {
+                          resizeRafRef.current = null;
+                          el.style.height = 'auto';
+                          el.style.height = `${Math.min(el.scrollHeight, 110)}px`;
+                        });
                       }}
                       onKeyDown={(e) => {
                         if (e.key === 'Enter' && !e.shiftKey) {
@@ -1312,6 +1394,7 @@ interface MessageRowProps {
   onSwipeReply: (msg: ChatMessage) => void;
   onOpenSticker: (msg: ChatMessage) => void;
   onOpenImage: (src: string) => void;
+  onOpenViewOnce: (msg: ChatMessage) => void;
   onToggleVoice: (msg: ChatMessage) => void;
   onSeekVoice: (msgId: string, pct: number) => void;
   onUnwrapGift: (msgId: string) => void;
@@ -1337,6 +1420,7 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
     onSwipeReply,
     onOpenSticker,
     onOpenImage,
+    onOpenViewOnce,
     onToggleVoice,
     onSeekVoice,
     onUnwrapGift,
@@ -1507,9 +1591,9 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
           )}
 
           <div
-            className={`msg-bubble${!isDel && (msg.image || msg.video) ? ' has-image' : ''}${
+            className={`msg-bubble${!isDel && !msg.viewOnce && (msg.image || msg.video) ? ' has-image' : ''}${
               !isDel && msg.sticker ? ' is-sticker' : ''
-            }${!isDel && msg.gift ? ' is-gift' : ''}${isDel ? ' is-deleted' : ''}`}
+            }${!isDel && msg.gift ? ' is-gift' : ''}${!isDel && msg.viewOnce ? ' is-view-once' : ''}${isDel ? ' is-deleted' : ''}`}
           >
             {isDel ? (
               <div className="msg-text">
@@ -1599,17 +1683,43 @@ const MessageRow: React.FC<MessageRowProps> = React.memo(
                   </div>
                 )}
 
-                {msg.image && (
-                  <img
-                    className="msg-image"
-                    src={msg.image}
-                    alt="Imagen"
-                    loading="lazy"
-                    decoding="async"
-                    onClick={() => {
-                      if (!touchState.current.suppressTap) onOpenImage(msg.image);
-                    }}
-                  />
+                {msg.viewOnce ? (
+                  msg.viewOnceOpened || (!isMine && !msg.image) ? (
+                    <div className="view-once-pill opened">
+                      <span className="view-once-pill-dot opened">1</span>
+                      <span>Foto abierta · Ya no está disponible</span>
+                    </div>
+                  ) : isMine ? (
+                    <div className="view-once-pill sent">
+                      <span className="view-once-pill-dot">1</span>
+                      <span>Foto para ver una vez enviada</span>
+                    </div>
+                  ) : (
+                    <button
+                      type="button"
+                      className="view-once-pill unread"
+                      onClick={() => {
+                        if (!touchState.current.suppressTap) onOpenViewOnce(msg);
+                      }}
+                    >
+                      <span className="view-once-pill-dot">1</span>
+                      <span>Foto para ver una sola vez</span>
+                      <span className="view-once-pill-shield">🛡</span>
+                    </button>
+                  )
+                ) : (
+                  msg.image && (
+                    <img
+                      className="msg-image"
+                      src={msg.image}
+                      alt="Imagen"
+                      loading="lazy"
+                      decoding="async"
+                      onClick={() => {
+                        if (!touchState.current.suppressTap) onOpenImage(msg.image);
+                      }}
+                    />
+                  )
                 )}
 
                 {msg.video && (

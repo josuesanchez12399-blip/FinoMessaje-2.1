@@ -1,5 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
 import type { TransportMode } from '../types';
+import olaYPasaImg from '../assets/images/ola_y_pasa_1798215272676.jpg';
+
+const POU_OLA_PASA_STORAGE_KEY = 'finomessage_pou_ola_pasa_v1';
+const OLA_PASA_PHRASE = 'ola ola pasa pasa';
 
 export const POU_DARK_JOKES = [
   'Mido 1.80, leo literatura feminista y tomo matcha ozi ozi 🍵.',
@@ -40,6 +44,13 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
   onOpenOfflineModal,
   onHidePou,
 }) => {
+  const [olaPasaMode, setOlaPasaMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(POU_OLA_PASA_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [bubbleVisible, setBubbleVisible] = useState(false);
   const [bubbleText, setBubbleText] = useState(
     'Mido 1.80, leo literatura feminista y tomo matcha ozi ozi 🍵'
@@ -50,13 +61,17 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
   const [answerText, setAnswerText] = useState('');
   const [talkingActive, setTalkingActive] = useState(false);
   const [mouthFrameOpen, setMouthFrameOpen] = useState(false);
-  const [rickRollOpen, setRickRollOpen] = useState(false);
 
   const lastJokeIdxRef = useRef(-1);
   const tapCountRef = useRef(0);
+  const olaPasaRef = useRef(olaPasaMode);
   const mouthIntervalRef = useRef<number | null>(null);
   const mouthStopTimerRef = useRef<number | null>(null);
   const tipTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    olaPasaRef.current = olaPasaMode;
+  }, [olaPasaMode]);
 
   // Draggable GPU translate3d offset
   const dockRef = useRef<HTMLDivElement | null>(null);
@@ -103,17 +118,23 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
   };
 
   const pouSay = (text: string, duration = 3800, guideBtn = false) => {
-    setBubbleText(text);
-    setShowGuideBtn(guideBtn);
+    const finalText = olaPasaRef.current ? OLA_PASA_PHRASE : text;
+    const finalGuideBtn = olaPasaRef.current ? false : guideBtn;
+    setBubbleText(finalText);
+    setShowGuideBtn(finalGuideBtn);
     setBubbleVisible(true);
-    animateMouth(Math.min(2200, Math.max(900, text.length * 26)));
+    animateMouth(Math.min(2200, Math.max(900, finalText.length * 26)));
     if (tipTimerRef.current !== null) window.clearTimeout(tipTimerRef.current);
     tipTimerRef.current = window.setTimeout(() => setBubbleVisible(false), duration);
   };
 
   useEffect(() => {
     if (!bubbleSpeech) return;
-    pouSay(bubbleSpeech.text, 4400, bubbleSpeech.showGuideBtn);
+    if (olaPasaRef.current) {
+      pouSay(OLA_PASA_PHRASE, 3600, false);
+    } else {
+      pouSay(bubbleSpeech.text, 4400, bubbleSpeech.showGuideBtn);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bubbleSpeech?.seq]);
 
@@ -125,23 +146,29 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
     };
   }, []);
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && rickRollOpen) {
-        setRickRollOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [rickRollOpen]);
+  const activateOlaPasa = () => {
+    olaPasaRef.current = true;
+    setOlaPasaMode(true);
+    try {
+      localStorage.setItem(POU_OLA_PASA_STORAGE_KEY, '1');
+    } catch {
+      // ignore
+    }
+    setGuideOpen(false);
+    setMoodTitle(OLA_PASA_PHRASE);
+    setAnswerText(OLA_PASA_PHRASE);
+    pouSay(OLA_PASA_PHRASE, 5000, false);
+  };
 
   const registerPouTap = (): boolean => {
+    if (olaPasaRef.current) {
+      pouSay(OLA_PASA_PHRASE, 3800, false);
+      return true;
+    }
     const next = tapCountRef.current + 1;
     if (next >= 20) {
       tapCountRef.current = 0;
-      setGuideOpen(false);
-      setRickRollOpen(true);
-      pouSay('¡Sorpresa x20! Nunca te voy a abandonar 🕺', 5000, false);
+      activateOlaPasa();
       return true;
     }
     tapCountRef.current = next;
@@ -155,6 +182,10 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
   };
 
   const openGuide = () => {
+    if (olaPasaRef.current) {
+      pouSay(OLA_PASA_PHRASE, 3800, false);
+      return;
+    }
     setBubbleVisible(false);
     setAnswerText('');
     setGuideOpen(true);
@@ -170,8 +201,8 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
       {/* FLOATING INTERACTIVE POU ASSISTANT */}
       <div ref={dockRef} className="pou-fab-dock">
         <div className={`pou-speech-bubble${bubbleVisible ? ' visible' : ''}`}>
-          <div>{bubbleText}</div>
-          {showGuideBtn && (
+          <div>{olaPasaMode ? OLA_PASA_PHRASE : bubbleText}</div>
+          {!olaPasaMode && showGuideBtn && (
             <button
               className="pou-bubble-guide-btn"
               type="button"
@@ -186,11 +217,11 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
         </div>
 
         <button
-          className={`pou-orb-btn${talkingActive ? ' talking' : ''}${
+          className={`pou-orb-btn${olaPasaMode ? ' ola-pasa-mode' : ''}${talkingActive ? ' talking' : ''}${
             mouthFrameOpen ? ' pou-talking' : ''
           }`}
           type="button"
-          aria-label="Asistente interactivo Pou"
+          aria-label={olaPasaMode ? OLA_PASA_PHRASE : 'Asistente interactivo Pou'}
           onPointerDown={(e) => {
             const st = dragStateRef.current;
             st.isDragging = false;
@@ -207,8 +238,8 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
             const dy = e.clientY - st.startY;
             if (Math.abs(dx) > 6 || Math.abs(dy) > 6) {
               st.isDragging = true;
-              st.offsetX = Math.max(-(window.innerWidth - 88), Math.min(8, st.baseX + dx));
-              st.offsetY = Math.max(-(window.innerHeight - 150), Math.min(56, st.baseY + dy));
+              st.offsetX = Math.max(-(window.innerWidth - 96), Math.min(8, st.baseX + dx));
+              st.offsetY = Math.max(-(window.innerHeight - 160), Math.min(56, st.baseY + dy));
               if (dockRef.current) {
                 dockRef.current.style.transform = `translate3d(${st.offsetX}px, ${st.offsetY}px, 0)`;
               }
@@ -223,13 +254,24 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
             }
           }}
         >
-          <img className="pou-char-img idle-frame" src="/pou_idle.png" alt="Pou asistente" />
-          <img
-            className="pou-char-img talk-frame"
-            src="/pou_talk.png"
-            alt=""
-            aria-hidden="true"
-          />
+          {olaPasaMode ? (
+            <img
+              className="pou-ola-pasa-img"
+              src={olaYPasaImg}
+              alt="La ola y la pasa con el plato"
+              referrerPolicy="no-referrer"
+            />
+          ) : (
+            <>
+              <img className="pou-char-img idle-frame" src="/pou_idle.png" alt="Pou asistente" />
+              <img
+                className="pou-char-img talk-frame"
+                src="/pou_talk.png"
+                alt=""
+                aria-hidden="true"
+              />
+            </>
+          )}
         </button>
       </div>
 
@@ -238,14 +280,14 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
         className={`overlay-backdrop${guideOpen ? ' open' : ''}`}
         role="dialog"
         aria-modal="true"
-        aria-label="Guía de Pou"
+        aria-label={olaPasaMode ? OLA_PASA_PHRASE : 'Guía de Pou'}
         onClick={(e) => {
           if (e.target === e.currentTarget) setGuideOpen(false);
         }}
       >
         <div className="glass-sheet-card">
           <div className="sheet-header">
-            <h2 className="sheet-title">Pou · Tu Guía</h2>
+            <h2 className="sheet-title">{olaPasaMode ? OLA_PASA_PHRASE : 'Pou · Tu Guía'}</h2>
             <button
               className="icon-circle-btn glass-interactive"
               type="button"
@@ -261,214 +303,161 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
 
           <div className="pou-hero-stage">
             <div
-              className={`pou-hero-avatar${mouthFrameOpen ? ' pou-talking' : ''}`}
+              className={`pou-hero-avatar${olaPasaMode ? ' ola-pasa-mode' : ''}${
+                mouthFrameOpen ? ' pou-talking' : ''
+              }`}
               title="Tócame"
               onClick={() => {
-                if (registerPouTap()) return;
+                if (registerPouTap()) {
+                  setMoodTitle(OLA_PASA_PHRASE);
+                  setAnswerText(OLA_PASA_PHRASE);
+                  animateMouth(1400);
+                  return;
+                }
                 setMoodTitle('Humor negro de Pou');
                 setAnswerText(getNextDarkJoke());
                 animateMouth(1600);
               }}
             >
-              <img className="pou-char-img idle-frame" src="/pou_idle.png" alt="Pou" />
-              <img className="pou-char-img talk-frame" src="/pou_talk.png" alt="" aria-hidden="true" />
+              {olaPasaMode ? (
+                <img
+                  className="pou-ola-pasa-img"
+                  src={olaYPasaImg}
+                  alt="La ola y la pasa con el plato"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <>
+                  <img className="pou-char-img idle-frame" src="/pou_idle.png" alt="Pou" />
+                  <img className="pou-char-img talk-frame" src="/pou_talk.png" alt="" aria-hidden="true" />
+                </>
+              )}
             </div>
             <div className="pou-hero-text">
-              <h3>{moodTitle}</h3>
-              <p>Tócame para un chiste de humor negro o elige una ayuda abajo.</p>
+              <h3>{olaPasaMode ? OLA_PASA_PHRASE : moodTitle}</h3>
+              <p>
+                {olaPasaMode
+                  ? OLA_PASA_PHRASE
+                  : 'Tócame para un chiste de humor negro o elige una ayuda abajo.'}
+              </p>
             </div>
           </div>
 
-          {answerText && <div className="pou-guide-answer">{answerText}</div>}
+          {(olaPasaMode || answerText) && (
+            <div className="pou-guide-answer">{olaPasaMode ? OLA_PASA_PHRASE : answerText}</div>
+          )}
 
-          <div className="pou-guide-chips">
-            <button
-              type="button"
-              className="pou-guide-btn glass-interactive"
-              onClick={() => {
-                setMoodTitle('Datos de Pou');
-                setAnswerText('Mido 1.80, leo literatura feminista y tomo matcha ozi ozi 🍵.');
-                animateMouth(1600);
-              }}
-            >
-              <span>Preséntate, Pou</span>
-              <span>›</span>
-            </button>
+          {!olaPasaMode && (
+            <div className="pou-guide-chips">
+              <button
+                type="button"
+                className="pou-guide-btn glass-interactive"
+                onClick={() => {
+                  setMoodTitle('Datos de Pou');
+                  setAnswerText('Mido 1.80, leo literatura feminista y tomo matcha ozi ozi 🍵.');
+                  animateMouth(1600);
+                }}
+              >
+                <span>Preséntate, Pou</span>
+                <span>›</span>
+              </button>
 
-            <button
-              type="button"
-              className="pou-guide-btn glass-interactive"
-              onClick={() => {
-                setMoodTitle('Humor negro de Pou');
-                setAnswerText(getNextDarkJoke());
-                animateMouth(1600);
-              }}
-            >
-              <span>Contar chiste de humor negro</span>
-              <span>›</span>
-            </button>
+              <button
+                type="button"
+                className="pou-guide-btn glass-interactive"
+                onClick={() => {
+                  setMoodTitle('Humor negro de Pou');
+                  setAnswerText(getNextDarkJoke());
+                  animateMouth(1600);
+                }}
+              >
+                <span>Contar chiste de humor negro</span>
+                <span>›</span>
+              </button>
 
-            <button
-              type="button"
-              className="pou-guide-btn glass-interactive"
-              onClick={() => {
-                setAnswerText(
-                  'Elige Online, Bluetooth o Hotspot, pon tu nombre y un código como "sala123".'
-                );
-                animateMouth(1400);
-              }}
-            >
-              <span>¿Cómo entrar Online o por Hotspot?</span>
-              <span>›</span>
-            </button>
+              <button
+                type="button"
+                className="pou-guide-btn glass-interactive"
+                onClick={() => {
+                  setAnswerText(
+                    'Elige Online, Bluetooth o Hotspot, pon tu nombre y un código como "sala123".'
+                  );
+                  animateMouth(1400);
+                }}
+              >
+                <span>¿Cómo entrar Online o por Hotspot?</span>
+                <span>›</span>
+              </button>
 
-            <button
-              type="button"
-              className="pou-guide-btn glass-interactive"
-              onClick={() => {
-                setAnswerText(
-                  'En el chat toca el ícono de carita para abrir Stickers y pulsa "+ Crear Sticker". Tu perfil (banner y foto) funciona sin internet.'
-                );
-                animateMouth(1400);
-              }}
-            >
-              <span>Crear stickers y personalizar mi perfil</span>
-              <span>›</span>
-            </button>
+              <button
+                type="button"
+                className="pou-guide-btn glass-interactive"
+                onClick={() => {
+                  setAnswerText(
+                    'En el chat toca el ícono de carita para abrir Stickers y pulsa "+ Crear Sticker". Tu perfil (banner y foto) funciona sin internet.'
+                  );
+                  animateMouth(1400);
+                }}
+              >
+                <span>Crear stickers y personalizar mi perfil</span>
+                <span>›</span>
+              </button>
 
-            <button
-              type="button"
-              className="pou-guide-btn glass-interactive"
-              onClick={() => {
-                setAnswerText(
-                  'Abre Configuración (engranaje) y pulsa "Ultra Rápido" en Ajustes Gráficos para eliminar todo el lag.'
-                );
-                animateMouth(1400);
-              }}
-            >
-              <span>Optimizar para celular gama baja</span>
-              <span>›</span>
-            </button>
+              <button
+                type="button"
+                className="pou-guide-btn glass-interactive"
+                onClick={() => {
+                  setAnswerText(
+                    'Abre Configuración (engranaje) y pulsa "Ultra Rápido" en Ajustes Gráficos para eliminar todo el lag.'
+                  );
+                  animateMouth(1400);
+                }}
+              >
+                <span>Optimizar para celular gama baja</span>
+                <span>›</span>
+              </button>
 
-            <button
-              type="button"
-              className="pou-guide-btn glass-interactive"
-              onClick={() => {
-                setGuideOpen(false);
-                onOpenSettings();
-              }}
-            >
-              <span>Abrir Configuración y Temas</span>
-              <span>›</span>
-            </button>
-
-            {showOfflineShortcut && (
               <button
                 type="button"
                 className="pou-guide-btn glass-interactive"
                 onClick={() => {
                   setGuideOpen(false);
-                  onOpenOfflineModal();
+                  onOpenSettings();
                 }}
               >
-                <span>Abrir conexión Bluetooth / Hotspot</span>
+                <span>Abrir Configuración y Temas</span>
                 <span>›</span>
               </button>
-            )}
 
-            {onHidePou && (
-              <button
-                type="button"
-                className="pou-guide-btn glass-interactive"
-                onClick={() => {
-                  setGuideOpen(false);
-                  onHidePou();
-                }}
-              >
-                <span>Ocultar a Pou (puedes mostrarlo en el menú ⋮)</span>
-                <span>›</span>
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
+              {showOfflineShortcut && (
+                <button
+                  type="button"
+                  className="pou-guide-btn glass-interactive"
+                  onClick={() => {
+                    setGuideOpen(false);
+                    onOpenOfflineModal();
+                  }}
+                >
+                  <span>Abrir conexión Bluetooth / Hotspot</span>
+                  <span>›</span>
+                </button>
+              )}
 
-      {/* POU 20-TAP RICK ROLL EASTER EGG MODAL */}
-      <div
-        className={`overlay-backdrop${rickRollOpen ? ' open' : ''}`}
-        style={{ zIndex: 80 }}
-        role="dialog"
-        aria-modal="true"
-        aria-label="Sorpresa de Pou"
-        onClick={(e) => {
-          if (e.target === e.currentTarget) setRickRollOpen(false);
-        }}
-      >
-        <div className="glass-sheet-card" style={{ maxWidth: '460px' }}>
-          <div className="sheet-header">
-            <h2 className="sheet-title">Pou · Sorpresa #20</h2>
-            <button
-              className="icon-circle-btn glass-interactive"
-              type="button"
-              aria-label="Cerrar"
-              onClick={() => setRickRollOpen(false)}
-            >
-              <svg viewBox="0 0 24 24">
-                <line x1="18" y1="6" x2="6" y2="18" />
-                <line x1="6" y1="6" x2="18" y2="18" />
-              </svg>
-            </button>
-          </div>
-
-          <div className="offline-status-box">
-            Tocaste a Pou 20 veces seguidas. Never Gonna Give You Up.
-          </div>
-
-          <div
-            style={{
-              position: 'relative',
-              width: '100%',
-              paddingTop: '56.25%',
-              borderRadius: '18px',
-              overflow: 'hidden',
-              background: '#050505',
-              border: '1px solid var(--glass-border)',
-            }}
-          >
-            {rickRollOpen && (
-              <iframe
-                src="https://www.youtube.com/embed/dQw4w9WgXcQ?autoplay=1&rel=0"
-                title="Rick Roll"
-                style={{
-                  position: 'absolute',
-                  inset: 0,
-                  width: '100%',
-                  height: '100%',
-                  border: 0,
-                }}
-                allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
-                allowFullScreen
-              />
-            )}
-          </div>
-
-          <div className="offline-btn-row">
-            <button
-              type="button"
-              className="btn-glass-action glass-interactive"
-              onClick={() => setRickRollOpen(false)}
-            >
-              Cerrar
-            </button>
-            <a
-              href="https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn-glass-action primary glass-interactive"
-            >
-              Abrir video
-            </a>
-          </div>
+              {onHidePou && (
+                <button
+                  type="button"
+                  className="pou-guide-btn glass-interactive"
+                  onClick={() => {
+                    setGuideOpen(false);
+                    onHidePou();
+                  }}
+                >
+                  <span>Ocultar a Pou (puedes mostrarlo en el menú ⋮)</span>
+                  <span>›</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </>

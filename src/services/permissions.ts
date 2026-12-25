@@ -1,14 +1,13 @@
 export type SinglePermStatus = 'granted' | 'denied' | 'default' | 'unsupported';
 
 export interface AppPermissionsState {
-  notifications: SinglePermStatus;
-  microphone: SinglePermStatus;
   camera: SinglePermStatus;
-  nearby: SinglePermStatus;
+  microphone: SinglePermStatus;
+  media: SinglePermStatus;
 }
 
-export const STORAGE_PERMS_PROMPTED = 'finomessage_perms_prompted_v2';
-export const STORAGE_NEARBY_GRANTED = 'finomessage_nearby_perm_v2';
+export const STORAGE_PERMS_PROMPTED = 'finomessage_perms_prompted_v3';
+export const STORAGE_MEDIA_GRANTED = 'finomessage_media_perm_v3';
 export const APP_ICON_URL = '/assets/aistudio/.trashed-1800746653-image_324342df_c84958b9.jpg';
 
 interface FinoNativePermissionsBridge {
@@ -16,6 +15,7 @@ interface FinoNativePermissionsBridge {
   requestAll?: () => void;
   request?: (permKey: string) => void;
   openAppSettings?: () => void;
+  setSecureScreen?: (enabled: boolean) => void;
   isAndroidNative?: () => boolean;
 }
 
@@ -30,6 +30,20 @@ export function getNativePermissionsBridge(): FinoNativePermissionsBridge | null
   const bridge = window.FinoNativePermissions;
   if (bridge && typeof bridge.getStatus === 'function') return bridge;
   return null;
+}
+
+export function setNativeSecureScreen(enabled: boolean): boolean {
+  if (typeof window === 'undefined') return false;
+  const bridge = window.FinoNativePermissions;
+  if (bridge && typeof bridge.setSecureScreen === 'function') {
+    try {
+      bridge.setSecureScreen(Boolean(enabled));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
 }
 
 export function openNativeAppSettings(): boolean {
@@ -55,10 +69,9 @@ function readNativePermissionsStatus(): AppPermissionsState | null {
     const norm = (v: unknown): SinglePermStatus =>
       v === 'granted' || v === 'denied' || v === 'default' || v === 'unsupported' ? v : 'default';
     return {
-      notifications: norm(parsed.notifications),
-      microphone: norm(parsed.microphone),
       camera: norm(parsed.camera),
-      nearby: norm(parsed.nearby),
+      microphone: norm(parsed.microphone),
+      media: norm(parsed.media),
     };
   } catch {
     return null;
@@ -67,10 +80,9 @@ function readNativePermissionsStatus(): AppPermissionsState | null {
 
 export function hasPendingDefaultPermissions(state: AppPermissionsState): boolean {
   return (
-    state.notifications === 'default' ||
-    state.microphone === 'default' ||
     state.camera === 'default' ||
-    state.nearby === 'default'
+    state.microphone === 'default' ||
+    state.media === 'default'
   );
 }
 
@@ -80,7 +92,7 @@ export function countGrantedPermissions(state: AppPermissionsState): {
   denied: number;
   pending: number;
 } {
-  const vals = [state.notifications, state.microphone, state.camera, state.nearby];
+  const vals = [state.camera, state.microphone, state.media];
   const supported = vals.filter((v) => v !== 'unsupported');
   return {
     granted: supported.filter((v) => v === 'granted').length,
@@ -109,61 +121,44 @@ export async function queryPermissionsStatus(): Promise<AppPermissionsState> {
   if (native) return native;
 
   const result: AppPermissionsState = {
-    notifications: 'unsupported',
-    microphone: 'default',
     camera: 'default',
-    nearby: 'default',
+    microphone: 'default',
+    media: 'default',
   };
 
   if (typeof window === 'undefined') return result;
 
-  // Notifications
-  if ('Notification' in window) {
-    result.notifications = Notification.permission as SinglePermStatus;
-  } else {
-    result.notifications = 'unsupported';
-  }
-
-  // Microphone & Camera via Permissions API when supported
+  // Camera & Microphone via Permissions API when supported
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    result.microphone = 'unsupported';
     result.camera = 'unsupported';
+    result.microphone = 'unsupported';
   } else if (navigator.permissions && navigator.permissions.query) {
-    try {
-      const mic = await navigator.permissions.query({ name: 'microphone' as PermissionName });
-      result.microphone = mic.state === 'prompt' ? 'default' : (mic.state as SinglePermStatus);
-    } catch {
-      result.microphone = 'default';
-    }
     try {
       const cam = await navigator.permissions.query({ name: 'camera' as PermissionName });
       result.camera = cam.state === 'prompt' ? 'default' : (cam.state as SinglePermStatus);
     } catch {
       result.camera = 'default';
     }
+    try {
+      const mic = await navigator.permissions.query({ name: 'microphone' as PermissionName });
+      result.microphone = mic.state === 'prompt' ? 'default' : (mic.state as SinglePermStatus);
+    } catch {
+      result.microphone = 'default';
+    }
   }
 
-  // Nearby devices (Location is required by Android/browsers for Wi-Fi / BLE discovery)
+  // Media / photos permission (native Android requests READ_MEDIA_IMAGES/VIDEO; web uses picker authorization)
   try {
-    if (localStorage.getItem(STORAGE_NEARBY_GRANTED) === '1') {
-      result.nearby = 'granted';
-    } else if (localStorage.getItem(STORAGE_NEARBY_GRANTED) === '0') {
-      result.nearby = 'denied';
-    }
-    if (navigator.geolocation && navigator.permissions && navigator.permissions.query) {
-      const geo = await navigator.permissions.query({ name: 'geolocation' });
-      if (geo.state === 'granted') {
-        result.nearby = 'granted';
-      } else if (geo.state === 'denied') {
-        result.nearby = 'denied';
-      } else if (result.nearby !== 'granted') {
-        result.nearby = 'default';
-      }
-    } else if (!navigator.geolocation && result.nearby === 'default') {
-      result.nearby = 'unsupported';
+    const stored = localStorage.getItem(STORAGE_MEDIA_GRANTED);
+    if (stored === '1') {
+      result.media = 'granted';
+    } else if (stored === '0') {
+      result.media = 'denied';
+    } else {
+      result.media = 'default';
     }
   } catch {
-    if (!navigator.geolocation) result.nearby = 'unsupported';
+    result.media = 'default';
   }
 
   return result;
@@ -201,7 +196,9 @@ export async function requestAllNativePermissions(): Promise<AppPermissionsState
   return pending;
 }
 
-async function requestSingleNativePermission(key: keyof AppPermissionsState): Promise<SinglePermStatus | null> {
+async function requestSingleNativePermission(
+  key: keyof AppPermissionsState
+): Promise<SinglePermStatus | null> {
   const bridge = getNativePermissionsBridge();
   if (!bridge?.request) return null;
   const pending = waitForNativePermissionResult(20000);
@@ -212,35 +209,6 @@ async function requestSingleNativePermission(key: keyof AppPermissionsState): Pr
   }
   const updated = await pending;
   return updated?.[key] ?? null;
-}
-
-export async function requestNotificationPermission(): Promise<SinglePermStatus> {
-  const nativeRes = await requestSingleNativePermission('notifications');
-  if (nativeRes) return nativeRes;
-
-  if (typeof window === 'undefined' || !('Notification' in window)) return 'unsupported';
-  try {
-    await registerFinoServiceWorker();
-    const res = await Notification.requestPermission();
-    return res as SinglePermStatus;
-  } catch {
-    return Notification.permission as SinglePermStatus;
-  }
-}
-
-export async function requestMicPermission(): Promise<SinglePermStatus> {
-  const nativeRes = await requestSingleNativePermission('microphone');
-  if (nativeRes) return nativeRes;
-
-  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return 'unsupported';
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
-    stream.getTracks().forEach((t) => t.stop());
-    return 'granted';
-  } catch (err) {
-    const name = err instanceof Error ? err.name : '';
-    return name === 'NotAllowedError' || name === 'PermissionDeniedError' ? 'denied' : 'default';
-  }
 }
 
 export async function requestCameraPermission(): Promise<SinglePermStatus> {
@@ -261,12 +229,47 @@ export async function requestCameraPermission(): Promise<SinglePermStatus> {
   }
 }
 
+export async function requestMicPermission(): Promise<SinglePermStatus> {
+  const nativeRes = await requestSingleNativePermission('microphone');
+  if (nativeRes) return nativeRes;
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return 'unsupported';
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    stream.getTracks().forEach((t) => t.stop());
+    return 'granted';
+  } catch (err) {
+    const name = err instanceof Error ? err.name : '';
+    return name === 'NotAllowedError' || name === 'PermissionDeniedError' ? 'denied' : 'default';
+  }
+}
+
+export async function requestMediaPermission(): Promise<SinglePermStatus> {
+  const nativeRes = await requestSingleNativePermission('media');
+  if (nativeRes) {
+    try {
+      localStorage.setItem(STORAGE_MEDIA_GRANTED, nativeRes === 'granted' ? '1' : '0');
+    } catch {
+      // ignore
+    }
+    return nativeRes;
+  }
+
+  // Web browsers grant photo/video access per selection via the native file picker
+  try {
+    localStorage.setItem(STORAGE_MEDIA_GRANTED, '1');
+  } catch {
+    // ignore
+  }
+  return 'granted';
+}
+
 export async function requestMicAndCameraPermission(): Promise<{
-  microphone: SinglePermStatus;
   camera: SinglePermStatus;
+  microphone: SinglePermStatus;
 }> {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    return { microphone: 'unsupported', camera: 'unsupported' };
+    return { camera: 'unsupported', microphone: 'unsupported' };
   }
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -277,89 +280,14 @@ export async function requestMicAndCameraPermission(): Promise<{
     const hasVideo = stream.getVideoTracks().length > 0;
     stream.getTracks().forEach((t) => t.stop());
     return {
-      microphone: hasAudio ? 'granted' : 'denied',
       camera: hasVideo ? 'granted' : 'denied',
+      microphone: hasAudio ? 'granted' : 'denied',
     };
   } catch {
-    // Try individually in case only one device exists or one permission was blocked
-    const mic = await requestMicPermission();
-    const cam = await requestCameraPermission();
-    return { microphone: mic, camera: cam };
+    const camera = await requestCameraPermission();
+    const microphone = await requestMicPermission();
+    return { camera, microphone };
   }
-}
-
-function requestGeolocationPermission(): Promise<SinglePermStatus> {
-  return new Promise((resolve) => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      resolve('unsupported');
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      () => {
-        try {
-          localStorage.setItem(STORAGE_NEARBY_GRANTED, '1');
-        } catch {
-          // ignore
-        }
-        resolve('granted');
-      },
-      (err) => {
-        if (err.code === err.PERMISSION_DENIED) {
-          try {
-            localStorage.setItem(STORAGE_NEARBY_GRANTED, '0');
-          } catch {
-            // ignore
-          }
-          resolve('denied');
-          return;
-        }
-        // Position unavailable/timeout still means user granted permission or prompt resolved
-        resolve('granted');
-      },
-      { enableHighAccuracy: false, timeout: 7000, maximumAge: 60000 }
-    );
-  });
-}
-
-export async function requestNearbyPermission(openBluetoothPicker = false): Promise<SinglePermStatus> {
-  const nativeRes = await requestSingleNativePermission('nearby');
-  if (nativeRes) {
-    try {
-      localStorage.setItem(STORAGE_NEARBY_GRANTED, nativeRes === 'granted' ? '1' : '0');
-    } catch {
-      // ignore
-    }
-    return nativeRes;
-  }
-
-  // Request real geolocation permission (required on Android/browsers for Wi-Fi & nearby discovery)
-  const geoStatus = await requestGeolocationPermission();
-
-  if (openBluetoothPicker) {
-    try {
-      const nav = navigator as Navigator & {
-        bluetooth?: {
-          requestDevice?: (opts: { acceptAllDevices: boolean }) => Promise<unknown>;
-        };
-      };
-      if (nav.bluetooth?.requestDevice) {
-        try {
-          await nav.bluetooth.requestDevice({ acceptAllDevices: true });
-          localStorage.setItem(STORAGE_NEARBY_GRANTED, '1');
-          return 'granted';
-        } catch (err) {
-          const name = err instanceof Error ? err.name : '';
-          if (name === 'SecurityError') {
-            return 'denied';
-          }
-        }
-      }
-    } catch {
-      // ignore
-    }
-  }
-
-  return geoStatus;
 }
 
 export interface BackgroundNotificationOptions {
@@ -371,6 +299,10 @@ export interface BackgroundNotificationOptions {
   force?: boolean;
 }
 
+/**
+ * Displays a notification only if the user already granted browser notifications;
+ * never prompts for notification permission.
+ */
 export async function showBackgroundNotification(opts: BackgroundNotificationOptions): Promise<boolean> {
   if (typeof window === 'undefined' || !('Notification' in window)) return false;
   if (Notification.permission !== 'granted') return false;

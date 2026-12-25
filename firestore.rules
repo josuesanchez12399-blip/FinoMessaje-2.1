@@ -51,7 +51,7 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'clientId', 'name', 'nameLower', 'bio', 'avatarUrl', 'framePreset',
-          'isVerified', 'isCreator', 'online', 'createdAt', 'updatedAt'
+          'isVerified', 'isCreator', 'isBanned', 'banReason', 'online', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.uid)
         && isValidId(data.clientId)
@@ -60,6 +60,8 @@ service cloud.firestore {
         && (!('bio' in data) || (data.bio is string && data.bio.size() <= 120))
         && (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 60000))
         && (!('framePreset' in data) || (data.framePreset is string && isValidFramePreset(data.framePreset)))
+        && (!('isBanned' in data) || data.isBanned is bool)
+        && (!('banReason' in data) || (data.banReason is string && data.banReason.size() <= 160))
         && (!('online' in data) || data.online is bool)
         && data.isVerified is bool
         && data.isCreator is bool
@@ -175,17 +177,23 @@ service cloud.firestore {
             ])
             && existsAfter(/databases/$(database)/documents/creators/$(request.auth.uid))
           )
-          // Action 3: Verified Creator toggles isVerified for any user in real time
+          // Action 3: Verified Creator toggles isVerified / isBanned for non-creator accounts
           || (
             isCreatorUser()
             && incoming().isCreator == existing().isCreator
+            && (!(existing().isCreator == true) || !('isBanned' in incoming()) || incoming().isBanned == false)
             && incoming().diff(existing()).affectedKeys().hasOnly([
-              'isVerified', 'updatedAt'
+              'isVerified', 'isBanned', 'banReason', 'updatedAt'
             ])
           )
         );
 
-      allow delete: if isSignedIn() && isValidId(userId) && userId == request.auth.uid;
+      allow delete: if isSignedIn()
+        && isValidId(userId)
+        && (
+          userId == request.auth.uid
+          || (isCreatorUser() && existing().isCreator == false)
+        );
     }
 
     // ---------------------------------------------------------
@@ -212,7 +220,7 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt']);
 
-      allow delete: if false;
+      allow delete: if isCreatorUser() && isValidId(roomId);
 
       match /messages/{messageId} {
         allow get: if isSignedIn() && isValidId(roomId) && isValidId(messageId);
@@ -230,7 +238,7 @@ service cloud.firestore {
         allow delete: if isSignedIn()
           && isValidId(roomId)
           && isValidId(messageId)
-          && existing().senderUid == request.auth.uid;
+          && (existing().senderUid == request.auth.uid || isCreatorUser());
       }
     }
 

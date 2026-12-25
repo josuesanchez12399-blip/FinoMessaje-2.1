@@ -21,25 +21,14 @@ ICON_SOURCE_CANDIDATES = [
 MANIFEST_PERMISSIONS = [
     '<uses-permission android:name="android.permission.INTERNET" />',
     '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
-    '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
-    '<uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />',
     '<uses-permission android:name="android.permission.WAKE_LOCK" />',
     '<uses-permission android:name="android.permission.VIBRATE" />',
-    '<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />',
+    '<uses-permission android:name="android.permission.CAMERA" />',
     '<uses-permission android:name="android.permission.RECORD_AUDIO" />',
     '<uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />',
-    '<uses-permission android:name="android.permission.CAMERA" />',
-    '<uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />',
-    '<uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />',
-    '<uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30" />',
-    '<uses-permission android:name="android.permission.BLUETOOTH_ADMIN" android:maxSdkVersion="30" />',
-    '<uses-permission android:name="android.permission.BLUETOOTH_SCAN" android:usesPermissionFlags="neverForLocation" />',
-    '<uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />',
-    '<uses-permission android:name="android.permission.BLUETOOTH_ADVERTISE" />',
-    '<uses-permission android:name="android.permission.NEARBY_WIFI_DEVICES" android:usesPermissionFlags="neverForLocation" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />',
     '<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />',
-    '<uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />',
+    '<uses-permission android:name="android.permission.READ_MEDIA_VISUAL_USER_SELECTED" />',
     '<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />',
     '<uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="29" />',
 ]
@@ -49,9 +38,6 @@ MANIFEST_FEATURES = [
     '<uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />',
     '<uses-feature android:name="android.hardware.camera.front" android:required="false" />',
     '<uses-feature android:name="android.hardware.microphone" android:required="false" />',
-    '<uses-feature android:name="android.hardware.bluetooth" android:required="false" />',
-    '<uses-feature android:name="android.hardware.bluetooth_le" android:required="false" />',
-    '<uses-feature android:name="android.hardware.location.gps" android:required="false" />',
 ]
 
 MAIN_ACTIVITY_TEMPLATE = """package {package_name};
@@ -66,6 +52,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
 import android.webkit.PermissionRequest;
 import android.webkit.WebSettings;
@@ -89,18 +76,11 @@ public class MainActivity extends BridgeActivity {{
 
     private static final String PERM_CAMERA = "android.permission.CAMERA";
     private static final String PERM_RECORD_AUDIO = "android.permission.RECORD_AUDIO";
-    private static final String PERM_FINE_LOCATION = "android.permission.ACCESS_FINE_LOCATION";
-    private static final String PERM_COARSE_LOCATION = "android.permission.ACCESS_COARSE_LOCATION";
-    private static final String PERM_POST_NOTIFICATIONS = "android.permission.POST_NOTIFICATIONS";
-    private static final String PERM_NEARBY_WIFI = "android.permission.NEARBY_WIFI_DEVICES";
     private static final String PERM_READ_MEDIA_IMAGES = "android.permission.READ_MEDIA_IMAGES";
     private static final String PERM_READ_MEDIA_VIDEO = "android.permission.READ_MEDIA_VIDEO";
-    private static final String PERM_READ_MEDIA_AUDIO = "android.permission.READ_MEDIA_AUDIO";
+    private static final String PERM_READ_MEDIA_SELECTED = "android.permission.READ_MEDIA_VISUAL_USER_SELECTED";
     private static final String PERM_READ_EXTERNAL = "android.permission.READ_EXTERNAL_STORAGE";
     private static final String PERM_WRITE_EXTERNAL = "android.permission.WRITE_EXTERNAL_STORAGE";
-    private static final String PERM_BT_SCAN = "android.permission.BLUETOOTH_SCAN";
-    private static final String PERM_BT_CONNECT = "android.permission.BLUETOOTH_CONNECT";
-    private static final String PERM_BT_ADVERTISE = "android.permission.BLUETOOTH_ADVERTISE";
 
     private boolean bridgeAttached = false;
     private boolean startupPromptScheduled = false;
@@ -211,50 +191,40 @@ public class MainActivity extends BridgeActivity {{
         List<String> list = new ArrayList<>();
         list.add(PERM_CAMERA);
         list.add(PERM_RECORD_AUDIO);
-        list.add(PERM_FINE_LOCATION);
-        list.add(PERM_COARSE_LOCATION);
 
         if (Build.VERSION.SDK_INT >= 33) {{
-            list.add(PERM_POST_NOTIFICATIONS);
-            list.add(PERM_NEARBY_WIFI);
             list.add(PERM_READ_MEDIA_IMAGES);
             list.add(PERM_READ_MEDIA_VIDEO);
-            list.add(PERM_READ_MEDIA_AUDIO);
+            if (Build.VERSION.SDK_INT >= 34) {{
+                list.add(PERM_READ_MEDIA_SELECTED);
+            }}
         }} else {{
             list.add(PERM_READ_EXTERNAL);
             if (Build.VERSION.SDK_INT <= 29) {{
                 list.add(PERM_WRITE_EXTERNAL);
             }}
         }}
-
-        if (Build.VERSION.SDK_INT >= 31) {{
-            list.add(PERM_BT_SCAN);
-            list.add(PERM_BT_CONNECT);
-            list.add(PERM_BT_ADVERTISE);
-        }}
         return filterDeclared(list);
     }}
 
     private String[] getPermissionsForKey(String key) {{
         List<String> list = new ArrayList<>();
-        if ("notifications".equals(key)) {{
-            if (Build.VERSION.SDK_INT >= 33) {{
-                list.add(PERM_POST_NOTIFICATIONS);
-            }}
+        if ("camera".equals(key)) {{
+            list.add(PERM_CAMERA);
         }} else if ("microphone".equals(key)) {{
             list.add(PERM_RECORD_AUDIO);
-        }} else if ("camera".equals(key)) {{
-            list.add(PERM_CAMERA);
-        }} else if ("nearby".equals(key)) {{
-            list.add(PERM_FINE_LOCATION);
-            list.add(PERM_COARSE_LOCATION);
-            if (Build.VERSION.SDK_INT >= 31) {{
-                list.add(PERM_BT_SCAN);
-                list.add(PERM_BT_CONNECT);
-                list.add(PERM_BT_ADVERTISE);
-            }}
+        }} else if ("media".equals(key)) {{
             if (Build.VERSION.SDK_INT >= 33) {{
-                list.add(PERM_NEARBY_WIFI);
+                list.add(PERM_READ_MEDIA_IMAGES);
+                list.add(PERM_READ_MEDIA_VIDEO);
+                if (Build.VERSION.SDK_INT >= 34) {{
+                    list.add(PERM_READ_MEDIA_SELECTED);
+                }}
+            }} else {{
+                list.add(PERM_READ_EXTERNAL);
+                if (Build.VERSION.SDK_INT <= 29) {{
+                    list.add(PERM_WRITE_EXTERNAL);
+                }}
             }}
         }}
         return filterDeclared(list);
@@ -329,13 +299,12 @@ public class MainActivity extends BridgeActivity {{
     private String buildStatusJson() {{
         try {{
             JSONObject obj = new JSONObject();
-            obj.put("notifications", statusForGroup(getPermissionsForKey("notifications")));
-            obj.put("microphone", statusForGroup(getPermissionsForKey("microphone")));
             obj.put("camera", statusForGroup(getPermissionsForKey("camera")));
-            obj.put("nearby", statusForGroup(getPermissionsForKey("nearby")));
+            obj.put("microphone", statusForGroup(getPermissionsForKey("microphone")));
+            obj.put("media", statusForGroup(getPermissionsForKey("media")));
             return obj.toString();
         }} catch (Throwable e) {{
-            return "{{\\"notifications\\":\\"default\\",\\"microphone\\":\\"default\\",\\"camera\\":\\"default\\",\\"nearby\\":\\"default\\"}}";
+            return "{{\\"camera\\":\\"default\\",\\"microphone\\":\\"default\\",\\"media\\":\\"default\\"}}";
         }}
     }}
 
@@ -428,6 +397,20 @@ public class MainActivity extends BridgeActivity {{
                     intent.setData(uri);
                     intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
                     startActivity(intent);
+                }} catch (Throwable ignored) {{
+                }}
+            }});
+        }}
+
+        @JavascriptInterface
+        public void setSecureScreen(final boolean enabled) {{
+            runOnUiThread(() -> {{
+                try {{
+                    if (enabled) {{
+                        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                    }} else {{
+                        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+                    }}
                 }} catch (Throwable ignored) {{
                 }}
             }});

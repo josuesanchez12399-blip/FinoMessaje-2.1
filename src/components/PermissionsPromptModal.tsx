@@ -8,10 +8,9 @@ import {
   queryPermissionsStatus,
   requestAllNativePermissions,
   requestCameraPermission,
+  requestMediaPermission,
   requestMicAndCameraPermission,
   requestMicPermission,
-  requestNearbyPermission,
-  requestNotificationPermission,
   type SinglePermStatus,
 } from '../services/permissions';
 
@@ -36,10 +35,9 @@ export const PermissionsPromptModal: React.FC<PermissionsPromptModalProps> = ({
   onToast,
 }) => {
   const [perms, setPerms] = useState<AppPermissionsState>({
-    notifications: 'default',
-    microphone: 'default',
     camera: 'default',
-    nearby: 'default',
+    microphone: 'default',
+    media: 'default',
   });
   const [busy, setBusy] = useState(false);
   const [attemptedAll, setAttemptedAll] = useState(false);
@@ -79,39 +77,30 @@ export const PermissionsPromptModal: React.FC<PermissionsPromptModalProps> = ({
 
   const hasPending = hasPendingDefaultPermissions(perms);
   const hasDenied =
-    perms.notifications === 'denied' ||
-    perms.microphone === 'denied' ||
     perms.camera === 'denied' ||
-    perms.nearby === 'denied';
+    perms.microphone === 'denied' ||
+    perms.media === 'denied';
   const canDismiss = !mandatory || !hasPending || attemptedAll;
 
   const handleAllowAll = async () => {
     setBusy(true);
     setAttemptedAll(true);
     try {
-      // When running inside the Android APK, invoke the native Android runtime permission dialog
       const nativeAll = await requestAllNativePermissions();
       let next: AppPermissionsState;
       if (nativeAll) {
         next = nativeAll;
       } else {
-        const notif = await requestNotificationPermission();
-        const { microphone, camera } = await requestMicAndCameraPermission();
-        const nearby = await requestNearbyPermission(false);
-        next = {
-          notifications: notif,
-          microphone,
-          camera,
-          nearby,
-        };
+        const { camera, microphone } = await requestMicAndCameraPermission();
+        const media = await requestMediaPermission();
+        next = { camera, microphone, media };
       }
       setPerms(next);
 
       const deniedAny =
-        next.notifications === 'denied' ||
-        next.microphone === 'denied' ||
         next.camera === 'denied' ||
-        next.nearby === 'denied';
+        next.microphone === 'denied' ||
+        next.media === 'denied';
 
       if (deniedAny) {
         onToast('Algunos permisos fueron bloqueados. Actívalos en Ajustes de la app.');
@@ -128,10 +117,9 @@ export const PermissionsPromptModal: React.FC<PermissionsPromptModalProps> = ({
     setBusy(true);
     try {
       let res: SinglePermStatus = 'default';
-      if (key === 'notifications') res = await requestNotificationPermission();
+      if (key === 'camera') res = await requestCameraPermission();
       else if (key === 'microphone') res = await requestMicPermission();
-      else if (key === 'camera') res = await requestCameraPermission();
-      else if (key === 'nearby') res = await requestNearbyPermission(true);
+      else if (key === 'media') res = await requestMediaPermission();
 
       const latest = (await queryPermissionsStatus().catch(() => null)) || { ...perms, [key]: res };
       setPerms({ ...latest, [key]: res });
@@ -158,30 +146,20 @@ export const PermissionsPromptModal: React.FC<PermissionsPromptModalProps> = ({
     icon: React.ReactNode;
   }[] = [
     {
-      key: 'notifications',
-      title: 'Notificaciones',
-      desc: 'Avisos de mensajes y llamadas en la barra de tu celular.',
+      key: 'camera',
+      title: 'Cámara',
+      desc: 'Tomar fotos al instante y hacer videollamadas.',
       icon: (
         <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-          <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-        </svg>
-      ),
-    },
-    {
-      key: 'nearby',
-      title: 'Dispositivos cercanos y ubicación',
-      desc: 'Bluetooth, Wi-Fi y ubicación para conectarte sin internet.',
-      icon: (
-        <svg viewBox="0 0 24 24" aria-hidden="true">
-          <polyline points="6.5 6.5 17.5 17.5 12 23 12 1 17.5 6.5 6.5 17.5" />
+          <polygon points="23 7 16 12 23 17 23 7" />
+          <rect x="1" y="5" width="15" height="14" rx="3" ry="3" />
         </svg>
       ),
     },
     {
       key: 'microphone',
       title: 'Micrófono',
-      desc: 'Llamadas de voz y grabación de notas de audio.',
+      desc: 'Llamadas de voz y notas de audio.',
       icon: (
         <svg viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z" />
@@ -191,13 +169,14 @@ export const PermissionsPromptModal: React.FC<PermissionsPromptModalProps> = ({
       ),
     },
     {
-      key: 'camera',
-      title: 'Video / Cámara',
-      desc: 'Videollamadas con filtros y pantalla verde en vivo.',
+      key: 'media',
+      title: 'Archivos multimedia',
+      desc: 'Acceso a tus fotos y videos para enviar y personalizar tu perfil.',
       icon: (
         <svg viewBox="0 0 24 24" aria-hidden="true">
-          <polygon points="23 7 16 12 23 17 23 7" />
-          <rect x="1" y="5" width="15" height="14" rx="3" ry="3" />
+          <rect x="3" y="3" width="18" height="18" rx="3" ry="3" />
+          <circle cx="8.5" cy="8.5" r="1.5" />
+          <polyline points="21 15 16 10 5 21" />
         </svg>
       ),
     },
@@ -213,15 +192,11 @@ export const PermissionsPromptModal: React.FC<PermissionsPromptModalProps> = ({
       <div className="fino-perms-card">
         <div className="fino-perms-head">
           <div className="fino-perms-mark fino-app-icon-box" aria-hidden="true">
-            <img
-              src={APP_ICON_URL}
-              alt=""
-              className="fino-app-icon-img"
-            />
+            <img src={APP_ICON_URL} alt="" className="fino-app-icon-img" />
           </div>
           <h2>{mandatory && hasPending ? 'Permisos obligatorios' : 'Activar permisos'}</h2>
           <p>
-            FinoMessage solicita estos permisos para notificaciones, Bluetooth/Hotspot, llamadas y videollamadas.
+            FinoMessage solo solicita cámara, micrófono y archivos multimedia para fotos y llamadas.
           </p>
         </div>
 
@@ -260,7 +235,7 @@ export const PermissionsPromptModal: React.FC<PermissionsPromptModalProps> = ({
               : allReady
                 ? 'Continuar'
                 : hasPending
-                  ? 'Solicitar todos los permisos'
+                  ? 'Solicitar permisos'
                   : 'Reintentar permisos'}
           </button>
 

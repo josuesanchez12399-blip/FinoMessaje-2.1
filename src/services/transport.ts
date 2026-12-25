@@ -1625,7 +1625,8 @@ export class FinoTransportManager {
       // Mirror lightweight metadata / small images to Gun as extra redundancy
       if (this.roomMessagesRef) {
         try {
-          const safeImg = (payload.image || '').length < 28000 ? payload.image : '';
+          const safeImg =
+            !payload.viewOnce && (payload.image || '').length < 28000 ? payload.image : '';
           const safeSticker = (payload.sticker || '').length < 28000 ? payload.sticker : '';
           const safeAudio = (payload.audio || '').length < 28000 ? payload.audio : '';
           this.roomMessagesRef.get(payload.id).put({
@@ -1638,6 +1639,8 @@ export class FinoTransportManager {
             audioDuration: payload.audioDuration || 0,
             giftJson: payload.gift ? JSON.stringify(payload.gift) : '',
             isSystem: Boolean(payload.isSystem),
+            viewOnce: Boolean(payload.viewOnce),
+            viewOnceOpened: Boolean(payload.viewOnceOpened),
             replyToJson: payload.replyTo ? JSON.stringify(payload.replyTo) : '',
             ts: payload.ts,
           });

@@ -7,10 +7,12 @@ interface StatusViewerModalProps {
   open: boolean;
   items: UserStatusItem[];
   startIndex: number;
+  isCreator?: boolean;
   onClose: () => void;
   onEditStatus: (status: UserStatusItem) => void;
-  onDeleteStatus: (statusId: string) => void;
+  onDeleteStatus: (statusId: string, authorId?: string) => void;
   onReplyAuthor: (authorId: string, authorName: string) => void;
+  onToast?: (msg: string) => void;
 }
 
 function formatExpiry(expiresAt: number): string {
@@ -27,10 +29,12 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   open,
   items,
   startIndex,
+  isCreator,
   onClose,
   onEditStatus,
   onDeleteStatus,
   onReplyAuthor,
+  onToast,
 }) => {
   const [idx, setIdx] = useState(startIndex);
   const [muted, setMuted] = useState(false);
@@ -134,6 +138,33 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
   if (!open || !current) return null;
 
   const isMine = current.authorId === CLIENT_ID;
+  const canDelete = isMine || Boolean(isCreator);
+  const canDownload = (current.kind === 'image' || current.kind === 'video') && Boolean(current.mediaData);
+
+  const handleDownloadStatus = () => {
+    if (!current.mediaData) return;
+    try {
+      const isVid = current.kind === 'video';
+      const url = current.mediaData.startsWith('data:')
+        ? dataUrlToBlobUrl(current.mediaData)
+        : current.mediaData;
+      let ext = isVid ? 'mp4' : 'jpg';
+      const mimeMatch = current.mediaData.match(/^data:(?:image|video)\/([a-zA-Z0-9+.-]+)/i);
+      if (mimeMatch && mimeMatch[1]) {
+        const raw = mimeMatch[1].toLowerCase().replace('jpeg', 'jpg').replace('quicktime', 'mov');
+        if (raw.length <= 5) ext = raw;
+      }
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `finomessage_estado_${current.authorName.replace(/[^a-zA-Z0-9_-]/g, '_') || 'usuario'}_${current.id}.${ext}`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      onToast?.('Estado descargado');
+    } catch {
+      onToast?.('No se pudo descargar el estado');
+    }
+  };
 
   return (
     <div
@@ -207,6 +238,17 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
             </div>
           </div>
           <div className="chip-row">
+            {canDownload && (
+              <button
+                type="button"
+                className="status-ctrl-btn"
+                aria-label="Descargar estado"
+                title="Descargar estado"
+                onClick={handleDownloadStatus}
+              >
+                ⬇
+              </button>
+            )}
             {(current.music || current.kind === 'video') && (
               <button
                 type="button"
@@ -280,62 +322,89 @@ export const StatusViewerModal: React.FC<StatusViewerModalProps> = ({
 
         {/* Footer Actions */}
         <div className="status-viewer-footer">
-          {isMine ? (
-            confirmDelete ? (
-              <>
+          {confirmDelete && canDelete ? (
+            <>
+              <button
+                type="button"
+                className="status-footer-btn"
+                onClick={() => setConfirmDelete(false)}
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                className="status-footer-btn danger"
+                onClick={() => {
+                  const nextLen = items.length - 1;
+                  onDeleteStatus(current.id, current.authorId);
+                  setConfirmDelete(false);
+                  if (nextLen <= 0) onClose();
+                  else if (idx >= nextLen) setIdx(Math.max(0, nextLen - 1));
+                }}
+              >
+                Sí, eliminar
+              </button>
+            </>
+          ) : isMine ? (
+            <>
+              <button
+                type="button"
+                className="status-footer-btn"
+                onClick={() => {
+                  onClose();
+                  onEditStatus(current);
+                }}
+              >
+                ✎ Editar / Privacidad
+              </button>
+              {canDownload && (
                 <button
                   type="button"
                   className="status-footer-btn"
-                  onClick={() => setConfirmDelete(false)}
+                  onClick={handleDownloadStatus}
                 >
-                  Cancelar
+                  ⬇ Descargar
                 </button>
-                <button
-                  type="button"
-                  className="status-footer-btn danger"
-                  onClick={() => {
-                    const nextLen = items.length - 1;
-                    onDeleteStatus(current.id);
-                    setConfirmDelete(false);
-                    if (nextLen <= 0) onClose();
-                    else if (idx >= nextLen) setIdx(Math.max(0, nextLen - 1));
-                  }}
-                >
-                  Sí, eliminar
-                </button>
-              </>
-            ) : (
-              <>
+              )}
+              <button
+                type="button"
+                className="status-footer-btn danger"
+                onClick={() => setConfirmDelete(true)}
+              >
+                🗑 Eliminar
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="status-footer-btn"
+                onClick={() => {
+                  onClose();
+                  onReplyAuthor(current.authorId, current.authorName);
+                }}
+              >
+                💬 Responder
+              </button>
+              {canDownload && (
                 <button
                   type="button"
                   className="status-footer-btn"
-                  onClick={() => {
-                    onClose();
-                    onEditStatus(current);
-                  }}
+                  onClick={handleDownloadStatus}
                 >
-                  ✎ Editar / Privacidad
+                  ⬇ Descargar
                 </button>
+              )}
+              {canDelete && (
                 <button
                   type="button"
                   className="status-footer-btn danger"
                   onClick={() => setConfirmDelete(true)}
                 >
-                  🗑 Eliminar
+                  🗑 Borrar
                 </button>
-              </>
-            )
-          ) : (
-            <button
-              type="button"
-              className="status-footer-btn"
-              onClick={() => {
-                onClose();
-                onReplyAuthor(current.authorId, current.authorName);
-              }}
-            >
-              💬 Responder al Estado
-            </button>
+              )}
+            </>
           )}
         </div>
       </div>

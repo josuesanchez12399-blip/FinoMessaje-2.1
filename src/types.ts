@@ -111,6 +111,8 @@ export interface ProfileData {
   profileCompleted?: boolean;
   isVerified?: boolean;
   isCreator?: boolean;
+  isBanned?: boolean;
+  banReason?: string;
   firebaseUid?: string;
 }
 
@@ -147,6 +149,8 @@ export interface ChatMessage {
   replyTo?: ReplyInfo | null;
   deletedForAll?: boolean;
   deliveryStatus?: 'pending' | 'sent' | 'failed';
+  viewOnce?: boolean;
+  viewOnceOpened?: boolean;
   isSystem?: boolean;
   ts: number;
   room?: string;

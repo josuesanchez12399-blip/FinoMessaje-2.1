@@ -15,10 +15,9 @@ import {
   queryPermissionsStatus,
   requestAllNativePermissions,
   requestCameraPermission,
+  requestMediaPermission,
   requestMicAndCameraPermission,
   requestMicPermission,
-  requestNearbyPermission,
-  requestNotificationPermission,
   type SinglePermStatus,
 } from '../services/permissions';
 import { compressImageFile } from '../utils/media';
@@ -81,10 +80,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 }) => {
   const [confirmDeleteAccount, setConfirmDeleteAccount] = useState(false);
   const [permState, setPermState] = useState<AppPermissionsState>({
-    notifications: 'default',
-    microphone: 'default',
     camera: 'default',
-    nearby: 'default',
+    microphone: 'default',
+    media: 'default',
   });
   const [permBusy, setPermBusy] = useState(false);
   const wallpaperFileRef = useRef<HTMLInputElement | null>(null);
@@ -129,10 +127,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setPermBusy(true);
     try {
       let res: SinglePermStatus = 'default';
-      if (key === 'notifications') res = await requestNotificationPermission();
+      if (key === 'camera') res = await requestCameraPermission();
       else if (key === 'microphone') res = await requestMicPermission();
-      else if (key === 'camera') res = await requestCameraPermission();
-      else if (key === 'nearby') res = await requestNearbyPermission(true);
+      else if (key === 'media') res = await requestMediaPermission();
 
       const latest = await queryPermissionsStatus().catch(() => ({ ...permState, [key]: res }));
       setPermState({ ...latest, [key]: res });
@@ -151,10 +148,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       if (nativeAll) {
         next = nativeAll;
       } else {
-        const notifications = await requestNotificationPermission();
-        const { microphone, camera } = await requestMicAndCameraPermission();
-        const nearby = await requestNearbyPermission(false);
-        next = { notifications, microphone, camera, nearby };
+        const { camera, microphone } = await requestMicAndCameraPermission();
+        const media = await requestMediaPermission();
+        next = { camera, microphone, media };
       }
       setPermState(next);
       const counts = countGrantedPermissions(next);
@@ -902,14 +898,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {(
               [
                 {
-                  key: 'notifications',
-                  label: 'Notificaciones',
-                  desc: 'Mensajes y llamadas en segundo plano.',
-                },
-                {
-                  key: 'nearby',
-                  label: 'Dispositivos cercanos y ubicación',
-                  desc: 'Bluetooth, Wi-Fi y modo offline.',
+                  key: 'camera',
+                  label: 'Cámara',
+                  desc: 'Tomar fotos al instante y videollamadas.',
                 },
                 {
                   key: 'microphone',
@@ -917,9 +908,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   desc: 'Llamadas de voz y notas de audio.',
                 },
                 {
-                  key: 'camera',
-                  label: 'Video / Cámara',
-                  desc: 'Videollamadas y filtros en vivo.',
+                  key: 'media',
+                  label: 'Archivos multimedia',
+                  desc: 'Acceso a fotos y videos para enviar en chats y perfil.',
                 },
               ] as { key: keyof AppPermissionsState; label: string; desc: string }[]
             ).map((item) => {
