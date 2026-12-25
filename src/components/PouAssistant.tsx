@@ -2,8 +2,14 @@ import React, { useEffect, useRef, useState } from 'react';
 import type { TransportMode } from '../types';
 import olaYPasaImg from '../assets/images/ola_y_pasa_1798215272676.jpg';
 
-const POU_OLA_PASA_STORAGE_KEY = 'finomessage_pou_ola_pasa_v1';
+const POU_FART_MODE_STORAGE_KEY = 'finomessage_pou_fart_mode_v2';
+const POU_KEEP_OLA_PASA_KEY = 'finomessage_pou_keep_ola_pasa_v1';
+const POU_OLA_PASA_LEGACY_KEY = 'finomessage_pou_ola_pasa_v1';
 const OLA_PASA_PHRASE = 'ola ola pasa pasa';
+const EXPLOSION_SFX_URL = '/assets/aistudio/minecraft-explosion-meme-sound-effect_51632501.mp3';
+const OLA_PASA_SONG_URL = '/assets/aistudio/ola-ola-pasa-pasa-funk_07c4a1ad.mp3';
+const OLA_PASA_INTRO_URL = '/assets/aistudio/ola-ola-pasa-pasa-intro.mp3';
+const FART_SFX_URL = '/assets/aistudio/perfect-fart_2c94897d.mp3';
 
 export const POU_DARK_JOKES = [
   'Mido 1.80, leo literatura feminista y tomo matcha ozi ozi 🍵.',
@@ -44,13 +50,33 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
   onOpenOfflineModal,
   onHidePou,
 }) => {
-  const [olaPasaMode, setOlaPasaMode] = useState<boolean>(() => {
+  const [keepOlaPasa, setKeepOlaPasa] = useState<boolean>(() => {
     try {
-      return localStorage.getItem(POU_OLA_PASA_STORAGE_KEY) === '1';
+      return localStorage.getItem(POU_KEEP_OLA_PASA_KEY) === '1';
     } catch {
       return false;
     }
   });
+  const [olaPasaMode, setOlaPasaMode] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(POU_KEEP_OLA_PASA_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [fartMode, setFartMode] = useState<boolean>(() => {
+    try {
+      // Clear any stale legacy flags so fart sound only unlocks after completing Ola y Pasa
+      localStorage.removeItem(POU_OLA_PASA_LEGACY_KEY);
+      localStorage.removeItem('finomessage_pou_fart_mode_v1');
+      return localStorage.getItem(POU_FART_MODE_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [exploding, setExploding] = useState(false);
+  const [musicPlaying, setMusicPlaying] = useState(false);
+  const [analyserActive, setAnalyserActive] = useState(false);
   const [bubbleVisible, setBubbleVisible] = useState(false);
   const [bubbleText, setBubbleText] = useState(
     'Mido 1.80, leo literatura feminista y tomo matcha ozi ozi 🍵'
@@ -64,14 +90,42 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
 
   const lastJokeIdxRef = useRef(-1);
   const tapCountRef = useRef(0);
+  const keepOlaPasaRef = useRef(keepOlaPasa);
   const olaPasaRef = useRef(olaPasaMode);
+  const fartModeRef = useRef(fartMode);
+  const explodingRef = useRef(false);
   const mouthIntervalRef = useRef<number | null>(null);
   const mouthStopTimerRef = useRef<number | null>(null);
   const tipTimerRef = useRef<number | null>(null);
+  const explodeTimerRef = useRef<number | null>(null);
+
+  // Audio + live beat analyser refs (zero React re-renders per frame!)
+  const explosionAudioRef = useRef<HTMLAudioElement | null>(null);
+  const songAudioRef = useRef<HTMLAudioElement | null>(null);
+  const introAudioRef = useRef<HTMLAudioElement | null>(null);
+  const fartAudioRef = useRef<HTMLAudioElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const sourceConnectedRef = useRef(false);
+  const bopRafRef = useRef<number | null>(null);
+  const orbImgRef = useRef<HTMLImageElement | null>(null);
+  const heroImgRef = useRef<HTMLImageElement | null>(null);
+  const bopSideRef = useRef(1);
+  const bopEnergyRef = useRef(0);
+  const lastKickMsRef = useRef(0);
+  const prevBassRef = useRef(0);
+
+  useEffect(() => {
+    keepOlaPasaRef.current = keepOlaPasa;
+  }, [keepOlaPasa]);
 
   useEffect(() => {
     olaPasaRef.current = olaPasaMode;
   }, [olaPasaMode]);
+
+  useEffect(() => {
+    fartModeRef.current = fartMode;
+  }, [fartMode]);
 
   // Draggable GPU translate3d offset
   const dockRef = useRef<HTMLDivElement | null>(null);
@@ -94,6 +148,82 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
     if (idx === lastJokeIdxRef.current) idx = (idx + 1) % POU_DARK_JOKES.length;
     lastJokeIdxRef.current = idx;
     return POU_DARK_JOKES[idx];
+  };
+
+  const resetBopTransform = () => {
+    if (orbImgRef.current) orbImgRef.current.style.transform = '';
+    if (heroImgRef.current) heroImgRef.current.style.transform = '';
+  };
+
+  const stopBopLoop = () => {
+    if (bopRafRef.current !== null) {
+      cancelAnimationFrame(bopRafRef.current);
+      bopRafRef.current = null;
+    }
+    bopEnergyRef.current = 0;
+    prevBassRef.current = 0;
+    setAnalyserActive(false);
+    resetBopTransform();
+  };
+
+  const startBopLoop = (useAnalyser: boolean) => {
+    stopBopLoop();
+    if (noAnim) return;
+    setAnalyserActive(useAnalyser);
+    if (!useAnalyser) return;
+
+    const analyser = analyserRef.current;
+    if (!analyser) {
+      setAnalyserActive(false);
+      return;
+    }
+    const bins = new Uint8Array(analyser.frequencyBinCount);
+    const startAt = performance.now();
+
+    const tick = (now: number) => {
+      const audio = songAudioRef.current;
+      if (!audio || audio.paused || audio.ended) {
+        stopBopLoop();
+        return;
+      }
+
+      analyser.getByteFrequencyData(bins);
+      // Sub-bass & kick range drives the TikTok head bop
+      let bassSum = 0;
+      const bassCount = 8;
+      for (let i = 0; i < bassCount; i++) bassSum += bins[i] || 0;
+      const bass = bassSum / (bassCount * 255);
+
+      const elapsedSec = (now - startAt) / 1000;
+      const delta = bass - prevBassRef.current;
+      prevBassRef.current = bass;
+
+      if (delta > 0.065 && bass > 0.34 && now - lastKickMsRef.current > 180) {
+        lastKickMsRef.current = now;
+        bopSideRef.current *= -1;
+        bopEnergyRef.current = Math.min(1.15, 0.92 + bass * 0.45);
+      } else {
+        bopEnergyRef.current *= 0.86;
+      }
+
+      // Exaggerated TikTok-style head bop synced to live bass kicks
+      const groove = Math.sin(elapsedSec * Math.PI * 4.35) * 0.32;
+      const e = bopEnergyRef.current;
+      const side = bopSideRef.current;
+      const ty = e * 16 + groove * 7.5;
+      const tx = side * (e * 6.5) + groove * 4;
+      const rot = side * (e * 17.5) + groove * 6.5;
+      const scaleX = 1.12 + e * 0.18;
+      const scaleY = 1.12 - e * 0.16 + Math.abs(groove) * 0.06;
+
+      const t = `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) rotate(${rot.toFixed(2)}deg) scale(${scaleX.toFixed(3)}, ${scaleY.toFixed(3)})`;
+      if (orbImgRef.current) orbImgRef.current.style.transform = t;
+      if (heroImgRef.current) heroImgRef.current.style.transform = t;
+
+      bopRafRef.current = requestAnimationFrame(tick);
+    };
+
+    bopRafRef.current = requestAnimationFrame(tick);
   };
 
   const animateMouth = (durationMs = 1500) => {
@@ -128,6 +258,181 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
     tipTimerRef.current = window.setTimeout(() => setBubbleVisible(false), duration);
   };
 
+  const playFartSfx = () => {
+    try {
+      let sfx = fartAudioRef.current;
+      if (!sfx) {
+        sfx = new Audio(FART_SFX_URL);
+        sfx.preload = 'auto';
+        sfx.volume = 0.95;
+        fartAudioRef.current = sfx;
+      }
+      sfx.currentTime = 0;
+      sfx.play().catch(() => {});
+    } catch {
+      // ignore
+    }
+  };
+
+  const playOlaPasaIntroOnly = () => {
+    if (typeof window === 'undefined') return;
+    try {
+      songAudioRef.current?.pause();
+    } catch {
+      // ignore
+    }
+    let intro = introAudioRef.current;
+    if (!intro) {
+      intro = new Audio(OLA_PASA_INTRO_URL);
+      intro.preload = 'auto';
+      intro.volume = 0.96;
+      intro.onended = () => {
+        setMusicPlaying(false);
+        stopBopLoop();
+      };
+      intro.onpause = () => {
+        if (!intro || intro.ended) return;
+        setMusicPlaying(false);
+        stopBopLoop();
+      };
+      introAudioRef.current = intro;
+    }
+    try {
+      intro.currentTime = 0;
+    } catch {
+      // ignore
+    }
+    setMusicPlaying(true);
+    pouSay(OLA_PASA_PHRASE, 2600, false);
+    intro.play().catch(() => {
+      setMusicPlaying(false);
+      stopBopLoop();
+    });
+  };
+
+  const setKeepOlaPasaEnabled = (enabled: boolean, speak = true) => {
+    keepOlaPasaRef.current = enabled;
+    setKeepOlaPasa(enabled);
+    try {
+      if (enabled) localStorage.setItem(POU_KEEP_OLA_PASA_KEY, '1');
+      else localStorage.removeItem(POU_KEEP_OLA_PASA_KEY);
+    } catch {
+      // ignore
+    }
+    try {
+      songAudioRef.current?.pause();
+      introAudioRef.current?.pause();
+    } catch {
+      // ignore
+    }
+    setMusicPlaying(false);
+    stopBopLoop();
+
+    if (enabled) {
+      olaPasaRef.current = true;
+      setOlaPasaMode(true);
+      setMoodTitle(OLA_PASA_PHRASE);
+      setAnswerText(OLA_PASA_PHRASE);
+      if (speak) playOlaPasaIntroOnly();
+    } else {
+      olaPasaRef.current = false;
+      setOlaPasaMode(false);
+      setBubbleVisible(false);
+      setMoodTitle('Siempre a tu servicio');
+      setAnswerText('');
+    }
+  };
+
+  const revertBackToPou = () => {
+    setMusicPlaying(false);
+    stopBopLoop();
+    if (keepOlaPasaRef.current) {
+      olaPasaRef.current = true;
+      setOlaPasaMode(true);
+      return;
+    }
+    olaPasaRef.current = false;
+    setOlaPasaMode(false);
+    fartModeRef.current = true;
+    setFartMode(true);
+    try {
+      localStorage.removeItem(POU_OLA_PASA_LEGACY_KEY);
+      localStorage.setItem(POU_FART_MODE_STORAGE_KEY, '1');
+    } catch {
+      // ignore
+    }
+    setBubbleVisible(false);
+    setMoodTitle('Siempre a tu servicio');
+    setAnswerText('');
+  };
+
+  const playOlaPasaSong = () => {
+    if (typeof window === 'undefined') return;
+    let song = songAudioRef.current;
+    if (!song) {
+      song = new Audio(OLA_PASA_SONG_URL);
+      song.preload = 'auto';
+      song.volume = 0.94;
+      song.onended = () => {
+        revertBackToPou();
+      };
+      song.onpause = () => {
+        if (!song || song.ended) return;
+        setMusicPlaying(false);
+        stopBopLoop();
+      };
+      songAudioRef.current = song;
+    }
+
+    // Wire real Web Audio API analyser once for beat-synced head bop
+    let hasAnalyser = false;
+    try {
+      const AudioCtx =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+      if (AudioCtx) {
+        if (!audioCtxRef.current) {
+          audioCtxRef.current = new AudioCtx();
+        }
+        const ctx = audioCtxRef.current;
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        if (!sourceConnectedRef.current) {
+          const source = ctx.createMediaElementSource(song);
+          const analyser = ctx.createAnalyser();
+          analyser.fftSize = 256;
+          analyser.smoothingTimeConstant = 0.65;
+          source.connect(analyser);
+          analyser.connect(ctx.destination);
+          analyserRef.current = analyser;
+          sourceConnectedRef.current = true;
+        }
+        hasAnalyser = Boolean(analyserRef.current);
+      }
+    } catch {
+      hasAnalyser = false;
+    }
+
+    try {
+      song.currentTime = 0;
+    } catch {
+      // ignore
+    }
+    setMusicPlaying(true);
+    pouSay(OLA_PASA_PHRASE, 12500, false);
+
+    song
+      .play()
+      .then(() => {
+        startBopLoop(hasAnalyser);
+      })
+      .catch(() => {
+        setMusicPlaying(false);
+        stopBopLoop();
+      });
+  };
+
   useEffect(() => {
     if (!bubbleSpeech) return;
     if (olaPasaRef.current) {
@@ -139,39 +444,102 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
   }, [bubbleSpeech?.seq]);
 
   useEffect(() => {
+    const onExternalToggle = (ev: Event) => {
+      const enabled = Boolean((ev as CustomEvent<{ enabled?: boolean }>).detail?.enabled);
+      setKeepOlaPasaEnabled(enabled, false);
+    };
+    window.addEventListener('fino:pou-keep-ola-pasa', onExternalToggle);
     return () => {
+      window.removeEventListener('fino:pou-keep-ola-pasa', onExternalToggle);
       if (mouthIntervalRef.current !== null) window.clearInterval(mouthIntervalRef.current);
       if (mouthStopTimerRef.current !== null) window.clearTimeout(mouthStopTimerRef.current);
       if (tipTimerRef.current !== null) window.clearTimeout(tipTimerRef.current);
+      if (explodeTimerRef.current !== null) window.clearTimeout(explodeTimerRef.current);
+      stopBopLoop();
+      try {
+        explosionAudioRef.current?.pause();
+        songAudioRef.current?.pause();
+        introAudioRef.current?.pause();
+        fartAudioRef.current?.pause();
+      } catch {
+        // ignore
+      }
+      try {
+        if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+          audioCtxRef.current.close().catch(() => {});
+        }
+      } catch {
+        // ignore
+      }
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const activateOlaPasa = () => {
-    olaPasaRef.current = true;
-    setOlaPasaMode(true);
+  const triggerExplosionThenOlaPasa = () => {
+    if (explodingRef.current) return;
+    explodingRef.current = true;
+    setExploding(true);
+    setBubbleVisible(false);
+    setGuideOpen(false);
+
+    // 1. Play Minecraft explosion sound effect
     try {
-      localStorage.setItem(POU_OLA_PASA_STORAGE_KEY, '1');
+      const boom = new Audio(EXPLOSION_SFX_URL);
+      boom.preload = 'auto';
+      boom.volume = 0.96;
+      explosionAudioRef.current = boom;
+      boom.play().catch(() => {});
+    } catch {
+      // ignore audio errors
+    }
+
+    // Brief haptic punch on Android
+    try {
+      navigator.vibrate?.([90, 40, 140]);
     } catch {
       // ignore
     }
-    setGuideOpen(false);
-    setMoodTitle(OLA_PASA_PHRASE);
-    setAnswerText(OLA_PASA_PHRASE);
-    pouSay(OLA_PASA_PHRASE, 5000, false);
+
+    // 2. After explosion blast peaks, reveal Ola y Pasa & drop the funk track + TikTok head bop!
+    if (explodeTimerRef.current !== null) window.clearTimeout(explodeTimerRef.current);
+    explodeTimerRef.current = window.setTimeout(() => {
+      explodeTimerRef.current = null;
+      explodingRef.current = false;
+      setExploding(false);
+      olaPasaRef.current = true;
+      setOlaPasaMode(true);
+      setMoodTitle(OLA_PASA_PHRASE);
+      setAnswerText(OLA_PASA_PHRASE);
+      playOlaPasaSong();
+    }, 950);
   };
 
   const registerPouTap = (): boolean => {
+    if (explodingRef.current) return true;
     if (olaPasaRef.current) {
-      pouSay(OLA_PASA_PHRASE, 3800, false);
+      if (keepOlaPasaRef.current) {
+        playOlaPasaIntroOnly();
+      } else if (
+        songAudioRef.current &&
+        !songAudioRef.current.paused &&
+        !songAudioRef.current.ended
+      ) {
+        pouSay(OLA_PASA_PHRASE, 3800, false);
+      } else {
+        playOlaPasaSong();
+      }
       return true;
     }
     const next = tapCountRef.current + 1;
     if (next >= 20) {
       tapCountRef.current = 0;
-      activateOlaPasa();
+      triggerExplosionThenOlaPasa();
       return true;
     }
     tapCountRef.current = next;
+    if (fartModeRef.current) {
+      playFartSfx();
+    }
     return false;
   };
 
@@ -182,12 +550,13 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
   };
 
   const openGuide = () => {
-    if (olaPasaRef.current) {
-      pouSay(OLA_PASA_PHRASE, 3800, false);
+    if (olaPasaRef.current && !keepOlaPasaRef.current) {
+      if (!musicPlaying) playOlaPasaSong();
+      else pouSay(OLA_PASA_PHRASE, 3800, false);
       return;
     }
     setBubbleVisible(false);
-    setAnswerText('');
+    setAnswerText(keepOlaPasaRef.current ? OLA_PASA_PHRASE : '');
     setGuideOpen(true);
     animateMouth(1200);
   };
@@ -195,6 +564,8 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
   if (hidden) return null;
 
   const showOfflineShortcut = inChatOffline && selectedTransport !== 'internet';
+  const bopFallbackClass =
+    musicPlaying && !analyserActive && !noAnim ? ' head-bop-fallback' : '';
 
   return (
     <>
@@ -214,12 +585,26 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
               Abrir guía ›
             </button>
           )}
+          {keepOlaPasa && olaPasaMode && (
+            <button
+              className="pou-bubble-guide-btn"
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                openGuide();
+              }}
+            >
+              Cambiar a Pou ›
+            </button>
+          )}
         </div>
 
         <button
-          className={`pou-orb-btn${olaPasaMode ? ' ola-pasa-mode' : ''}${talkingActive ? ' talking' : ''}${
-            mouthFrameOpen ? ' pou-talking' : ''
-          }`}
+          className={`pou-orb-btn${olaPasaMode ? ' ola-pasa-mode' : ''}${
+            exploding ? ' pou-exploding' : ''
+          }${musicPlaying ? ' head-bop-active' : ''}${
+            talkingActive && !musicPlaying ? ' talking' : ''
+          }${mouthFrameOpen ? ' pou-talking' : ''}`}
           type="button"
           aria-label={olaPasaMode ? OLA_PASA_PHRASE : 'Asistente interactivo Pou'}
           onPointerDown={(e) => {
@@ -254,9 +639,26 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
             }
           }}
         >
+          {exploding && (
+            <span className="pou-boom-fx" aria-hidden="true">
+              <span className="pou-boom-flash" />
+              <span className="pou-boom-ring" />
+              <span className="pou-boom-ring r2" />
+              <span className="pou-boom-puff p1" />
+              <span className="pou-boom-puff p2" />
+              <span className="pou-boom-puff p3" />
+              <span className="pou-boom-puff p4" />
+              <span className="pou-boom-puff p5" />
+              <span className="pou-boom-puff p6" />
+              <span className="pou-boom-puff p7" />
+              <span className="pou-boom-puff p8" />
+            </span>
+          )}
+
           {olaPasaMode ? (
             <img
-              className="pou-ola-pasa-img"
+              ref={orbImgRef}
+              className={`pou-ola-pasa-img${bopFallbackClass}`}
               src={olaYPasaImg}
               alt="La ola y la pasa con el plato"
               referrerPolicy="no-referrer"
@@ -304,14 +706,13 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
           <div className="pou-hero-stage">
             <div
               className={`pou-hero-avatar${olaPasaMode ? ' ola-pasa-mode' : ''}${
-                mouthFrameOpen ? ' pou-talking' : ''
-              }`}
+                musicPlaying ? ' head-bop-active' : ''
+              }${mouthFrameOpen ? ' pou-talking' : ''}`}
               title="Tócame"
               onClick={() => {
                 if (registerPouTap()) {
                   setMoodTitle(OLA_PASA_PHRASE);
                   setAnswerText(OLA_PASA_PHRASE);
-                  animateMouth(1400);
                   return;
                 }
                 setMoodTitle('Humor negro de Pou');
@@ -321,7 +722,8 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
             >
               {olaPasaMode ? (
                 <img
-                  className="pou-ola-pasa-img"
+                  ref={heroImgRef}
+                  className={`pou-ola-pasa-img${bopFallbackClass}`}
                   src={olaYPasaImg}
                   alt="La ola y la pasa con el plato"
                   referrerPolicy="no-referrer"
@@ -329,7 +731,12 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
               ) : (
                 <>
                   <img className="pou-char-img idle-frame" src="/pou_idle.png" alt="Pou" />
-                  <img className="pou-char-img talk-frame" src="/pou_talk.png" alt="" aria-hidden="true" />
+                  <img
+                    className="pou-char-img talk-frame"
+                    src="/pou_talk.png"
+                    alt=""
+                    aria-hidden="true"
+                  />
                 </>
               )}
             </div>
@@ -345,6 +752,27 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
 
           {(olaPasaMode || answerText) && (
             <div className="pou-guide-answer">{olaPasaMode ? OLA_PASA_PHRASE : answerText}</div>
+          )}
+
+          {olaPasaMode && keepOlaPasa && (
+            <div className="pou-guide-chips">
+              <button
+                type="button"
+                className="pou-guide-btn glass-interactive"
+                onClick={() => playOlaPasaIntroOnly()}
+              >
+                <span>Reproducir "ola ola pasa pasa"</span>
+                <span>▶</span>
+              </button>
+              <button
+                type="button"
+                className="pou-guide-btn glass-interactive"
+                onClick={() => setKeepOlaPasaEnabled(false, false)}
+              >
+                <span>Volver al Pou normal</span>
+                <span>›</span>
+              </button>
+            </div>
           )}
 
           {!olaPasaMode && (
@@ -372,6 +800,15 @@ export const PouAssistant: React.FC<PouAssistantProps> = ({
                 }}
               >
                 <span>Contar chiste de humor negro</span>
+                <span>›</span>
+              </button>
+
+              <button
+                type="button"
+                className="pou-guide-btn glass-interactive"
+                onClick={() => setKeepOlaPasaEnabled(true, true)}
+              >
+                <span>Dejar fija a la ola y la pasa (solo "ola ola pasa pasa")</span>
                 <span>›</span>
               </button>
 

@@ -836,6 +836,47 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </div>
             );
           })}
+          <div className="setting-row">
+            <div className="setting-row-text">
+              <h4>Dejar fija a la ola y la pasa</h4>
+              <p>Se quedan en pantalla y al tocarlos solo suena "ola ola pasa pasa" (sin el funk).</p>
+            </div>
+            <button
+              type="button"
+              className={`switch-pill${
+                (() => {
+                  try {
+                    return localStorage.getItem('finomessage_pou_keep_ola_pasa_v1') === '1';
+                  } catch {
+                    return false;
+                  }
+                })()
+                  ? ' on'
+                  : ''
+              }`}
+              aria-label="Dejar fija a la ola y la pasa"
+              onClick={(e) => {
+                const btn = e.currentTarget;
+                let cur = false;
+                try {
+                  cur = localStorage.getItem('finomessage_pou_keep_ola_pasa_v1') === '1';
+                } catch {
+                  cur = false;
+                }
+                const next = !cur;
+                try {
+                  if (next) localStorage.setItem('finomessage_pou_keep_ola_pasa_v1', '1');
+                  else localStorage.removeItem('finomessage_pou_keep_ola_pasa_v1');
+                } catch {
+                  // ignore
+                }
+                btn.classList.toggle('on', next);
+                window.dispatchEvent(
+                  new CustomEvent('fino:pou-keep-ola-pasa', { detail: { enabled: next } })
+                );
+              }}
+            />
+          </div>
         </div>
 
         {/* Connection Mode Switch */}
